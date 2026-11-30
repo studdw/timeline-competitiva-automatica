@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: timeline-competitiva-api
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false        # cole a connection string do Postgres (Neon/Supabase/Render)
+      - key: FRONTEND_ORIGINS
+        sync: false        # ex.: https://timeline-competitiva.vercel.app
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ALLOWED_EMAIL_DOMAIN
+        value: libbs.com.br
+      - key: SEED_DEMO
+        value: "true"
