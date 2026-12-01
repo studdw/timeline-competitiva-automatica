@@ -1,11 +1,13 @@
 import React, { useEffect, useState, useCallback } from "react";
 import { api, download, setToken, hasToken, setLogoutHandler, warmUp } from "./api.js";
 import { SOURCES, sourceUrl } from "./sources.js";
+import { transition } from "./transitions.js";
 
 const EV_LABEL = { importacao: "1ª Importação", bqv: "BQV", submissao: "Submissão", deferimento: "Deferimento",
   lancamento: "Lançamento", lancamento_min: "Lançamento (mínimo)", indeferimento: "Indeferimento" };
 const fmt = (iso) => (iso ? iso.split("-").reverse().join("/") : "-");
 const can = (user, ...roles) => user && roles.includes(user.role);
+const initials = (name = "") => name.split(" ").filter(Boolean).slice(0, 2).map((p) => p[0]).join("").toUpperCase();
 
 function useAsync() {
   const [err, setErr] = useState(""); const [ok, setOk] = useState(""); const [busy, setBusy] = useState(false);
@@ -16,18 +18,27 @@ function useAsync() {
   }, []);
   return { err, ok, busy, run, setErr };
 }
-const Msg = ({ err, ok }) => (<>{err && <div className="msg err" role="alert">{err}</div>}{ok && <div className="msg ok">{ok}</div>}</>);
+const Msg = ({ err, ok }) => (<>{err && <div className="msg err" role="alert">{err}</div>}{ok && <div className="msg ok" role="status">{ok}</div>}</>);
 const Sel = ({ value, onChange, options, ...p }) => (
   <select value={value} onChange={(e) => onChange(e.target.value)} {...p}>
     {options.map((o) => (typeof o === "string" ? <option key={o} value={o}>{EV_LABEL[o] || o}</option> : <option key={o.v} value={o.v}>{o.l}</option>))}
   </select>);
-const Loading = () => <p className="muted">Carregando...</p>;
+const Skeleton = ({ rows = 3 }) => (
+  <div className="skeleton" aria-busy="true" aria-label="Carregando"><div className="sk sm" />{Array.from({ length: rows }, (_, i) => <div key={i} className="sk" />)}</div>);
+
+/* Logo oficial: coloque o arquivo em frontend/public/logo-libbs.svg (ou .png e ajuste abaixo).
+   Enquanto o arquivo não existir, aparece o nome "libbs" em texto. */
+function Logo() {
+  const [ok, setOk] = useState(true);
+  return ok ? <img src="/logo-libbs.svg" alt="Libbs" className="logo" onError={() => setOk(false)} />
+    : <span className="logo-text" aria-label="Libbs">libbs</span>;
+}
 
 /* ---------------- Login ---------------- */
 function Login({ onLogin }) {
   const [email, setEmail] = useState(""); const [password, setPassword] = useState("");
   const a = useAsync();
-  useEffect(() => { warmUp(); }, []); // acorda o Render enquanto a pessoa digita
+  useEffect(() => { warmUp(); }, []);
   const submit = (e) => { e.preventDefault(); a.run(async () => {
     const r = await api("/api/auth/login", { method: "POST", body: { email, password } });
     setToken(r.token); onLogin(r.user);
@@ -35,7 +46,8 @@ function Login({ onLogin }) {
   return (
     <div className="login">
       <form onSubmit={submit} className="card">
-        <h1>Timeline Competitiva</h1><p className="muted">Novos Produtos · Libbs</p>
+        <div className="brand"><Logo /></div>
+        <h1>Timeline Competitiva</h1><p className="muted" style={{ margin: 0 }}>Novos Produtos Varejo</p>
         <label>E-mail<input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
         <label>Senha<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
         <button disabled={a.busy}>{a.busy ? "Entrando..." : "Entrar"}</button>
@@ -140,18 +152,18 @@ function MoleculeView({ id, meta, companies, user, onBack }) {
   const a = useAsync();
   const reload = useCallback(() => api(`/api/molecules/${id}/timeline`).then(setT), [id]);
   useEffect(() => { a.run(reload); }, [reload]);
-  if (!t) return <><Msg err={a.err} /><Loading /></>;
+  if (!t) return <><Msg err={a.err} /><Skeleton rows={4} /></>;
   const m = t.molecule;
   return (
-    <div>
-      <button className="link" onClick={onBack}>← Voltar</button>
+    <div className="page">
+      <button className="back" onClick={onBack}>← Todas as moléculas</button>
       <div className="title-row"><h2>{m.name} <span className="pill">{m.area}</span></h2>
         <div className="actions">
           <label className="check"><input type="checkbox" checked={inactive} onChange={(e) => setInactive(e.target.checked)} />Incluir inativos/indeferidos</label>
           <button disabled={a.busy} onClick={() => a.run(() => download(`/api/molecules/${id}/ppt?include_inactive=${inactive}`, `Timeline_${m.name}.pptx`), "PPT gerado")}>⬇ Gerar PowerPoint</button>
         </div></div>
       <Msg err={a.err} ok={a.ok} />
-      <div className="card sources-inline"><b>Consultar fontes para {m.name}:</b>
+      <div className="card sources-inline"><b>Consultar fontes:</b>
         {SOURCES.map((s, i) => <a key={i} href={sourceUrl(s, m.name)} target="_blank" rel="noopener noreferrer" title={s.what}>{s.name}</a>)}</div>
       {t.products.map((p) => <ProductCard key={p.product.id} p={p} meta={meta} companies={companies} user={user} reload={reload} a={a} />)}
       {can(user, "admin", "editor") && (addP
@@ -166,16 +178,16 @@ function Molecules({ meta, companies, user }) {
   const [f, setF] = useState({ name: "", area: "SNC", notes: "" }); const a = useAsync();
   const load = useCallback(() => api(`/api/molecules${area ? `?area=${encodeURIComponent(area)}` : ""}`).then(setList), [area]);
   useEffect(() => { a.run(load); }, [load]);
-  if (sel) return <MoleculeView id={sel} meta={meta} companies={companies} user={user} onBack={() => { setSel(null); load(); }} />;
+  const open = async (id) => { await api(`/api/molecules/${id}/timeline`).catch(() => {}); transition(() => setSel(id), "forward"); };
+  if (sel) return <MoleculeView id={sel} meta={meta} companies={companies} user={user} onBack={() => transition(() => setSel(null), "back")} />;
   return (
-    <div>
+    <div className="page">
       <div className="title-row"><h2>Timelines por molécula</h2>
-        <Sel value={area} onChange={setArea} options={[{ v: "", l: "Todas as áreas" }, ...meta.areas.map((x) => ({ v: x, l: x }))]} /></div>
+        <Sel value={area} onChange={setArea} aria-label="Filtrar área" options={[{ v: "", l: "Todas as áreas" }, ...meta.areas.map((x) => ({ v: x, l: x }))]} /></div>
       <Msg err={a.err} ok={a.ok} />
-      {!list ? <Loading /> : <div className="tiles">{list.map((m) => (
-        // pré-carrega a timeline ao passar o mouse: abre instantâneo no clique
+      {!list ? <Skeleton rows={2} /> : <div className="tiles">{list.map((m) => (
         <button key={m.id} className="tile" onMouseEnter={() => api(`/api/molecules/${m.id}/timeline`).catch(() => {})}
-          onClick={() => setSel(m.id)}><b>{m.name}</b><span className="pill">{m.area}</span></button>))}
+          onClick={() => open(m.id)}><span className="pill">{m.area}</span><b>{m.name}</b><span className="arrow">Abrir timeline →</span></button>))}
         {!list.length && <p className="muted">Nenhuma molécula cadastrada.</p>}</div>}
       {can(user, "admin", "editor") && <form className="card row-form" onSubmit={(e) => { e.preventDefault(); a.run(async () => { await api("/api/molecules", { method: "POST", body: f }); setF({ ...f, name: "", notes: "" }); await load(); }, "Molécula criada"); }}>
         <b>Nova molécula</b><input placeholder="Nome" value={f.name} maxLength={80} onChange={(e) => setF({ ...f, name: e.target.value })} required />
@@ -188,13 +200,13 @@ function Molecules({ meta, companies, user }) {
 function Benchmarks() {
   const [b, setB] = useState(null); const a = useAsync();
   useEffect(() => { a.run(() => api("/api/benchmarks").then(setB)); }, []);
-  if (!b) return <><Msg err={a.err} /><Loading /></>;
+  if (!b) return <><Msg err={a.err} /><Skeleton rows={3} /></>;
   const T = ({ rows, first }) => (
     <table><thead><tr><th>Área</th>{first && <th>{first[0]}</th>}<th>n</th><th>Mínimo (m)</th><th>Média (m)</th><th>Mediana (m)</th><th>Máximo (m)</th><th>Melhor lançamento</th><th>% confirmado</th></tr></thead>
       <tbody>{rows.map((r, i) => <tr key={i}><td>{r.area}</td>{first && <td>{r[first[1]]}</td>}<td>{r.n}</td><td className="min">{r.min}</td><td className="mean">{r.mean}</td><td>{r.median}</td><td>{r.max}</td><td>{r.best}</td><td>{Math.round(r.confirmed_share * 100)}%</td></tr>)}</tbody></table>);
   return (
-    <div><h2>Benchmarks: tempo entre deferimento/registro e lançamento</h2>
-      <p className="muted">Calculado automaticamente a partir do Histórico (apenas linhas marcadas "incluir"). Meses = dias/30.</p>
+    <div className="page"><h2>Benchmarks de lançamento</h2>
+      <p className="muted">Tempo entre registro/deferimento e lançamento, calculado a partir do Histórico (linhas marcadas "incluir"). Meses = dias/30.</p>
       {b.areas_sem_dados.length > 0 && <div className="msg warn">Sem histórico para: <b>{b.areas_sem_dados.join(", ")}</b>. Até preencher, o sistema usa a base da empresa ou a base geral.</div>}
       <div className="card"><h3>Por área</h3><T rows={b.by_area} /></div>
       <div className="card"><h3>Por área e tipo de produto</h3><T rows={b.by_area_type} first={["Tipo", "product_type"]} /></div>
@@ -214,8 +226,8 @@ function History({ meta, companies, user }) {
     a.run(async () => { const r = await api("/api/history/import", { method: "POST", form: fd }); await load();
       if (r.erros.length) a.setErr(`Importadas ${r.importadas}. Erros: ${r.erros.join(" | ")}`); return r; }, "Importação concluída"); };
   return (
-    <div><div className="title-row"><h2>Histórico de lançamentos (base dos benchmarks)</h2>
-      <Sel value={area} onChange={setArea} options={[{ v: "", l: "Todas as áreas" }, ...meta.areas.map((x) => ({ v: x, l: x }))]} /></div>
+    <div className="page"><div className="title-row"><h2>Histórico de lançamentos</h2>
+      <Sel value={area} onChange={setArea} aria-label="Filtrar área" options={[{ v: "", l: "Todas as áreas" }, ...meta.areas.map((x) => ({ v: x, l: x }))]} /></div>
       <Msg err={a.err} ok={a.ok} />
       {editor && <div className="card"><h3>Adicionar lançamento histórico</h3>
         <form className="grid-form" onSubmit={(e) => { e.preventDefault(); a.run(async () => { await api("/api/history", { method: "POST", body: f }); setF(blank); await load(); }, "Adicionado"); }}>
@@ -231,7 +243,7 @@ function History({ meta, companies, user }) {
           <div className="actions"><button>Adicionar</button></div></form>
         <p className="small muted">Importar CSV (separador ; ou ,) com colunas: area;company;product_name;molecule;product_type;registration_date;launch_date;confirmed;source (datas AAAA-MM-DD)</p>
         <input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files[0] && upload(e.target.files[0])} /></div>}
-      {!rows ? <Loading /> : <table><thead><tr><th>Área</th><th>Empresa</th><th>Produto</th><th>Molécula</th><th>Tipo</th><th>Registro</th><th>Lançamento</th><th>Meses</th><th>Confirmado</th><th>Incluir no cálculo</th></tr></thead>
+      {!rows ? <Skeleton rows={3} /> : <table><thead><tr><th>Área</th><th>Empresa</th><th>Produto</th><th>Molécula</th><th>Tipo</th><th>Registro</th><th>Lançamento</th><th>Meses</th><th>Confirmado</th><th>Incluir no cálculo</th></tr></thead>
         <tbody>{rows.map((r) => <tr key={r.id} className={r.include ? "" : "inactive"}><td>{r.area}</td><td>{r.company}</td><td>{r.product_name}</td><td>{r.molecule}</td><td>{r.product_type}</td>
           <td>{fmt(r.registration_date)}</td><td>{fmt(r.launch_date)}</td><td><b>{r.months}</b></td>
           <td><input type="checkbox" disabled={!editor} checked={!!r.confirmed} onChange={() => flags(r, "confirmed")} aria-label="Confirmado" /></td>
@@ -239,10 +251,10 @@ function History({ meta, companies, user }) {
     </div>);
 }
 
-/* ---------------- Empresas / Fontes / Usuários ---------------- */
+/* ---------------- Empresas / Fontes / Usuários / Senha ---------------- */
 function Companies({ companies, reload, user }) {
   const [f, setF] = useState({ name: "", aliases: "" }); const a = useAsync();
-  return (<div><h2>Empresas (lista única)</h2><p className="muted">Apelidos separados por ; (ex.: Brainfarma;Neo Química) são convertidos automaticamente.</p>
+  return (<div className="page"><h2>Empresas</h2><p className="muted">Apelidos separados por ; (ex.: Brainfarma;Neo Química) são convertidos automaticamente.</p>
     <Msg err={a.err} ok={a.ok} />
     {can(user, "admin", "editor") && <form className="card row-form" onSubmit={(e) => { e.preventDefault(); a.run(async () => { await api("/api/companies", { method: "POST", body: f }); setF({ name: "", aliases: "" }); await reload(); }, "Empresa criada"); }}>
       <input placeholder="Nome oficial" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required />
@@ -251,59 +263,78 @@ function Companies({ companies, reload, user }) {
 }
 
 function Sources() {
-  return (<div><h2>Onde consultar cada data</h2><p className="muted">A coleta é manual: abra a fonte, confirme a data e cole o link de evidência no cadastro.</p>
+  return (<div className="page"><h2>Onde consultar cada data</h2><p className="muted">A coleta é manual: abra a fonte, confirme a data e cole o link de evidência no cadastro.</p>
     <div className="tiles">{SOURCES.map((s, i) => (<a key={i} className="tile" href={sourceUrl(s, "")} target="_blank" rel="noopener noreferrer">
-      <span className="pill">{EV_LABEL[s.key] || "Geral"}</span><b>{s.name}</b><span className="small">{s.what}</span><span className="small muted">{s.note}</span></a>))}</div></div>);
+      <span className="pill">{EV_LABEL[s.key] || "Geral"}</span><b>{s.name}</b><span className="small">{s.what}</span><span className="small muted">{s.note}</span><span className="arrow">Abrir site →</span></a>))}</div></div>);
 }
 
 function Users({ user }) {
-  const [rows, setRows] = useState([]); const [f, setF] = useState({ email: "", name: "", password: "", role: "editor" }); const a = useAsync();
+  const [rows, setRows] = useState(null); const [f, setF] = useState({ email: "", name: "", password: "", role: "editor" }); const a = useAsync();
   const load = useCallback(() => api("/api/users").then(setRows), []);
   useEffect(() => { a.run(load); }, [load]);
-  return (<div><h2>Usuários</h2><Msg err={a.err} ok={a.ok} />
+  return (<div className="page"><h2>Usuários</h2><Msg err={a.err} ok={a.ok} />
     <form className="card row-form" onSubmit={(e) => { e.preventDefault(); a.run(async () => { await api("/api/users", { method: "POST", body: f }); setF({ email: "", name: "", password: "", role: "editor" }); await load(); }, "Usuário criado"); }}>
       <input type="email" placeholder="email@libbs.com.br" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required />
       <input placeholder="Nome" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required />
       <input type="password" autoComplete="new-password" placeholder="Senha inicial (10+, maiúscula, número)" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} required />
       <Sel value={f.role} onChange={(v) => setF({ ...f, role: v })} options={[{ v: "editor", l: "Editor" }, { v: "leitor", l: "Leitor" }, { v: "admin", l: "Admin" }]} /><button>Criar</button></form>
-    <table><thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Ativo</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id} className={r.active ? "" : "inactive"}>
+    {!rows ? <Skeleton rows={1} /> : <table><thead><tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Ativo</th></tr></thead><tbody>{rows.map((r) => <tr key={r.id} className={r.active ? "" : "inactive"}>
       <td>{r.name}</td><td>{r.email}</td><td>{r.role}</td>
-      <td><input type="checkbox" checked={!!r.active} disabled={r.id === user.id} onChange={() => a.run(async () => { await api(`/api/users/${r.id}/active?active=${!r.active}`, { method: "PUT" }); await load(); })} aria-label="Ativo" /></td></tr>)}</tbody></table></div>);
+      <td><input type="checkbox" checked={!!r.active} disabled={r.id === user.id} onChange={() => a.run(async () => { await api(`/api/users/${r.id}/active?active=${!r.active}`, { method: "PUT" }); await load(); })} aria-label="Ativo" /></td></tr>)}</tbody></table>}</div>);
 }
 
 function Password() {
   const [f, setF] = useState({ current: "", new: "" }); const a = useAsync();
-  return (<div><h2>Trocar senha</h2><Msg err={a.err} ok={a.ok} />
+  return (<div className="page"><h2>Trocar senha</h2><Msg err={a.err} ok={a.ok} />
     <form className="card row-form" onSubmit={(e) => { e.preventDefault(); a.run(async () => { await api("/api/auth/password", { method: "POST", body: f }); setF({ current: "", new: "" }); }, "Senha alterada"); }}>
       <input type="password" autoComplete="current-password" placeholder="Senha atual" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} required />
       <input type="password" autoComplete="new-password" placeholder="Nova senha" value={f.new} onChange={(e) => setF({ ...f, new: e.target.value })} required /><button>Salvar</button></form></div>);
+}
+
+/* ---------------- Header ---------------- */
+function Header({ tabs, page, go, user, logout }) {
+  return (
+    <header className="topbar">
+      <div className="topbar-inner">
+        <a className="brand" href="/" onClick={(e) => { e.preventDefault(); go("timelines"); }}>
+          <Logo /><span className="brand-divider" /><span className="brand-sub">Timeline Competitiva</span>
+        </a>
+        <nav className="nav" aria-label="Seções">
+          {tabs.map(([k, l]) => <button key={k} className={page === k ? "active" : ""} aria-current={page === k ? "page" : undefined} onClick={() => go(k)}>{l}</button>)}
+        </nav>
+        <div className="user">
+          <span className="avatar" aria-hidden="true">{initials(user.name)}</span>
+          <span className="user-meta"><b className="small">{user.name}</b><small className="small">{user.role}</small></span>
+          <button className="ghost" onClick={logout}>Sair</button>
+        </div>
+      </div>
+    </header>);
 }
 
 /* ---------------- App ---------------- */
 export default function App() {
   const [user, setUser] = useState(null); const [meta, setMeta] = useState(null); const [companies, setCompanies] = useState([]);
   const [page, setPage] = useState("timelines"); const [err, setErr] = useState("");
-  const logout = useCallback(() => { setToken(""); setUser(null); setMeta(null); }, []);
+  const logout = useCallback(() => transition(() => { setToken(""); setUser(null); setMeta(null); }), []);
   useEffect(() => { setLogoutHandler(logout); }, [logout]);
   const loadCompanies = useCallback(() => api("/api/companies").then(setCompanies), []);
   const boot = useCallback(async () => {
     try {
-      // tudo em paralelo + pré-carrega os benchmarks em segundo plano
       const [u, m, c] = await Promise.all([api("/api/auth/me"), api("/api/meta"), api("/api/companies")]);
-      setUser(u); setMeta(m); setCompanies(c);
+      transition(() => { setUser(u); setMeta(m); setCompanies(c); });
       api("/api/benchmarks").catch(() => {});
     } catch (e) { setErr(e.message); }
   }, []);
   useEffect(() => { if (hasToken()) boot(); }, [boot]);
+  const go = (k) => { if (k !== page) { transition(() => setPage(k)); window.scrollTo({ top: 0 }); } };
   if (!user) return <Login onLogin={() => boot()} />;
-  if (!meta) return <p className="pad">Carregando... {err}</p>;
+  if (!meta) return <div className="pad"><Skeleton rows={3} />{err && <Msg err={err} />}</div>;
   const tabs = [["timelines", "Timelines"], ["bench", "Benchmarks"], ["hist", "Histórico"], ["comp", "Empresas"], ["src", "Fontes"],
     ...(user.role === "admin" ? [["users", "Usuários"]] : []), ["pwd", "Senha"]];
   return (
-    <div>
-      <header><b>Timeline Competitiva</b><nav>{tabs.map(([k, l]) => <button key={k} className={page === k ? "active" : ""} onClick={() => setPage(k)}>{l}</button>)}</nav>
-        <span className="small">{user.name} · {user.role} <button className="link light" onClick={logout}>Sair</button></span></header>
-      <main>
+    <>
+      <Header tabs={tabs} page={page} go={go} user={user} logout={logout} />
+      <main key={page}>
         {page === "timelines" && <Molecules meta={meta} companies={companies} user={user} />}
         {page === "bench" && <Benchmarks />}
         {page === "hist" && <History meta={meta} companies={companies} user={user} />}
@@ -312,5 +343,5 @@ export default function App() {
         {page === "users" && <Users user={user} />}
         {page === "pwd" && <Password />}
       </main>
-    </div>);
+    </>);
 }

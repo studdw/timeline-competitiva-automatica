@@ -1,0 +1,5 @@
+Coloque aqui o logo oficial da Libbs com o nome: logo-libbs.svg
+(peça o arquivo ao Marketing/Design - não use logo baixado da internet).
+Se só tiver PNG: salve como logo-libbs.png e troque "/logo-libbs.svg" por "/logo-libbs.png"
+em src/App.jsx (componente Logo) e em index.html (favicon).
+Altura exibida: 28px. Ideal: versão horizontal, fundo transparente.

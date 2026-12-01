@@ -38,7 +38,7 @@ export async function api(path, opts = {}) {
   if (method !== "GET") { const r = await request(path, opts); clearCache(); return r; }
   if (opts.raw || opts.fresh) return request(path, opts);
   if (cache.has(path)) return cache.get(path);
-  if (inflight.has(path)) return inflight.get(path); // evita chamadas duplicadas simultâneas
+  if (inflight.has(path)) return inflight.get(path);
   const p = request(path, opts).then((r) => { cache.set(path, r); return r; }).finally(() => inflight.delete(path));
   inflight.set(path, p);
   return p;
