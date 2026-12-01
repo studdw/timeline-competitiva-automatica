@@ -1,14 +1,14 @@
 import csv, io, re
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Optional, Literal
 from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from . import config, db, engine, security
 from .security import require, current_user
-
-from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -17,32 +17,40 @@ async def lifespan(_app):
     seed.ensure_admin()
     if config.SEED_DEMO:
         seed.seed_if_empty()
+    engine.invalidate()
     yield
+    db.close()
 
-app = FastAPI(lifespan=lifespan, title="Timeline Competitiva Libbs", docs_url=None if config.ENV == "production" else "/docs",
-              redoc_url=None, openapi_url=None if config.ENV == "production" else "/openapi.json")
+app = FastAPI(lifespan=lifespan, title="Timeline Competitiva Libbs",
+              docs_url=None if config.ENV == "production" else "/docs", redoc_url=None,
+              openapi_url=None if config.ENV == "production" else "/openapi.json")
+app.add_middleware(GZipMiddleware, minimum_size=1000)  # respostas JSON grandes ~5x menores
 app.add_middleware(CORSMiddleware, allow_origins=config.FRONTEND_ORIGINS, allow_credentials=False,
-                   allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"])
+                   allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"],
+                   max_age=86400)  # navegador guarda o preflight por 24h (menos idas ao servidor)
 
 @app.middleware("http")
-async def security_headers(request: Request, call_next):
+async def security_and_cache(request: Request, call_next):
     if int(request.headers.get("content-length") or 0) > 2_000_000:
         return JSONResponse({"detail": "Payload muito grande"}, status_code=413)
     resp = await call_next(request)
+    # Qualquer alteração bem-sucedida limpa o cache de cálculos
+    if request.method in ("POST", "PUT", "DELETE") and resp.status_code < 400 \
+            and not request.url.path.startswith("/api/auth"):
+        engine.invalidate()
     resp.headers.update({"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
                          "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
                          "Strict-Transport-Security": "max-age=31536000; includeSubDomains"})
     return resp
 
 @app.exception_handler(Exception)
-async def unhandled(request, exc):  # nunca vaza stacktrace
+async def unhandled(request, exc):
     return JSONResponse({"detail": "Erro interno"}, status_code=500)
 
 now = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
 def audit(user, action, entity, eid=None, detail=""):
     db.run("INSERT INTO audit_log(at,user_email,action,entity,entity_id,detail) VALUES(?,?,?,?,?,?)",
            (now(), user["email"], action, entity, eid, detail[:500]))
-
 
 # ---------------- Schemas ----------------
 Txt = lambda n: Field(default="", max_length=n)
@@ -214,11 +222,9 @@ def del_molecule(mid: int, user=Depends(require("admin"))):
 
 @app.get("/api/molecules/{mid}/timeline")
 def timeline(mid: int, user=Depends(current_user)):
-    t = engine.molecule_timeline(mid)
+    t = engine.molecule_timeline(mid)  # já inclui os eventos de cada produto (1 consulta só)
     if not t:
         raise HTTPException(404, "Molécula não encontrada")
-    for p in t["products"]:
-        p["events"] = db.all_("SELECT * FROM events WHERE product_id=? ORDER BY date", (p["product"]["id"],))
     return t
 
 @app.post("/api/molecules/{mid}/products")
@@ -268,7 +274,6 @@ def validate_event(pid, body: EventIn, ignore_id=None):
             if e["event_type"] not in order:
                 continue
             j = order.index(e["event_type"])
-            # BQV pode ter vários estudos; vale a regra pelo primeiro
             if body.event_type == "bqv" and e["event_type"] == "submissao":
                 if body.date > e["date"] and not any(x["event_type"] == "bqv" and x["date"] <= e["date"] for x in evs):
                     raise HTTPException(400, f"Primeira BQV ({body.date}) não pode ser depois da submissão ({e['date']})")
@@ -371,16 +376,6 @@ async def import_history(file: UploadFile = File(...), user=Depends(require("adm
 @app.get("/api/benchmarks")
 def benchmarks(user=Depends(current_user)):
     return engine.benchmark_table()
-
-@app.get("/api/alerts")
-def alerts(user=Depends(current_user)):
-    out = []
-    for m in db.all_("SELECT id FROM molecules"):
-        t = engine.molecule_timeline(m["id"])
-        for p in t["products"]:
-            for a in p["alerts"]:
-                out.append({"molecule": t["molecule"]["name"], "company": p["product"]["company"], "alert": a})
-    return out
 
 # ---------------- PPT ----------------
 @app.get("/api/molecules/{mid}/ppt")

@@ -1,4 +1,8 @@
-"""Camada de banco: SQLite local/testes e Postgres em produção (mesmo SQL)."""
+"""Camada de banco: SQLite local/testes e Postgres (Neon) em produção.
+
+Desempenho: em Postgres usa um POOL de conexões reaproveitadas. Antes, cada consulta abria uma
+conexão nova com o Neon (handshake TLS + login a cada query), o que era o principal gargalo.
+"""
 import sqlite3
 from contextlib import contextmanager
 from . import config
@@ -33,22 +37,43 @@ CREATE TABLE IF NOT EXISTS launch_history(
 CREATE TABLE IF NOT EXISTS audit_log(
   id {PK}, at TEXT NOT NULL, user_email TEXT NOT NULL, action TEXT NOT NULL, entity TEXT NOT NULL,
   entity_id INTEGER, detail TEXT DEFAULT '');
+CREATE INDEX IF NOT EXISTS ix_products_molecule ON products(molecule_id);
+CREATE INDEX IF NOT EXISTS ix_events_product ON events(product_id);
+CREATE INDEX IF NOT EXISTS ix_history_area ON launch_history(area);
 """
 
-def _connect():
-    if IS_PG:
-        import psycopg
+_pool = None
+
+def _get_pool():
+    global _pool
+    if _pool is None:
         from psycopg.rows import dict_row
-        return psycopg.connect(config.DATABASE_URL, row_factory=dict_row)
+        from psycopg_pool import ConnectionPool
+        _pool = ConnectionPool(
+            config.DATABASE_URL, min_size=1, max_size=5, open=True,
+            # prepare_threshold=None: obrigatório com o pooler do Neon (PgBouncer em modo transação)
+            kwargs={"row_factory": dict_row, "prepare_threshold": None},
+            check=ConnectionPool.check_connection,  # descarta conexões que o Neon derrubou ao "dormir"
+            max_idle=240,
+        )
+    return _pool
+
+def close():
+    global _pool
+    if _pool is not None:
+        _pool.close()
+        _pool = None
+
+@contextmanager
+def tx():
+    if IS_PG:
+        with _get_pool().connection() as con:  # commit/rollback automáticos
+            yield con
+        return
     path = config.DATABASE_URL.replace("sqlite:///", "")
     con = sqlite3.connect(path)
     con.row_factory = lambda c, r: {d[0]: r[i] for i, d in enumerate(c.description)}
     con.execute("PRAGMA foreign_keys=ON")
-    return con
-
-@contextmanager
-def tx():
-    con = _connect()
     try:
         yield con
         con.commit()
@@ -58,20 +83,18 @@ def tx():
     finally:
         con.close()
 
-def _sql(s):  # placeholders sempre "?" no código
+def _sql(s):
     return s.replace("?", "%s") if IS_PG else s
 
 def all_(sql, params=()):
     with tx() as con:
-        cur = con.execute(_sql(sql), params)
-        return cur.fetchall()
+        return con.execute(_sql(sql), params).fetchall()
 
 def one(sql, params=()):
     rows = all_(sql, params)
     return rows[0] if rows else None
 
 def run(sql, params=()):
-    """Executa e devolve id quando houver RETURNING id."""
     with tx() as con:
         cur = con.execute(_sql(sql), params)
         if "RETURNING" in sql.upper():

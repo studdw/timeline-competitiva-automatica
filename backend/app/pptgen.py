@@ -2,7 +2,7 @@
 import io
 from datetime import date
 from pptx import Presentation
-from pptx.util import Inches, Pt, Emu
+from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, MSO_CONNECTOR
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
@@ -11,12 +11,14 @@ from . import engine
 C = {
     "header": RGBColor(0x0B, 0x5D, 0x3B), "accent": RGBColor(0x00, 0xA6, 0x51), "white": RGBColor(255, 255, 255),
     "grid": RGBColor(0xD9, 0xD9, 0xD9), "yearbg": RGBColor(0xE7, 0xE6, 0xE6), "text": RGBColor(0x1E, 0x2B, 0x24),
-    "muted": RGBColor(0x59, 0x59, 0x59), "line": RGBColor(0xBF, 0xBF, 0xBF), "tag": RGBColor(0x7F, 0x7F, 0x7F),
+    "muted": RGBColor(0x59, 0x59, 0x59), "tag": RGBColor(0x7F, 0x7F, 0x7F),
+    "line": RGBColor(0xC8, 0xC8, 0xC8),  # linha entre acontecimentos: cinza claro
     "libbsbg": RGBColor(0xE8, 0xF5, 0xEC), "libbstag": RGBColor(0x2E, 0xB8, 0x4B), "nextbg": RGBColor(0xF4, 0xF4, 0xF4),
     "importacao": RGBColor(0x8E, 0x6B, 0xB5), "bqv": RGBColor(0xF7, 0x96, 0x46), "submissao": RGBColor(0x00, 0x70, 0xC0),
     "deferimento": RGBColor(0x0B, 0x1F, 0x4B), "lancamento": RGBColor(0x00, 0xA6, 0x51), "lancamento_min": RGBColor(0x00, 0xA6, 0x51),
     "min": RGBColor(0x00, 0xB0, 0xF0), "mean": RGBColor(0x70, 0x30, 0xA0), "span": RGBColor(0x7F, 0x7F, 0x7F),
 }
+LINE_WIDTH_PT = 0.75  # espessura da linha entre acontecimentos (antes 2 pt)
 MESES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
 LEG = [("importacao", "1ª Importação"), ("bqv", "BQV"), ("submissao", "Submissão"), ("deferimento", "Deferimento"),
        ("lancamento", "Lançamento")]
@@ -30,12 +32,11 @@ def mlabel(iso):
     return f"{MESES[d.month-1]}/{str(d.year)[2:]}"
 
 def _text(slide, x, y, w, h, txt, size=9, bold=False, color=None, align=PP_ALIGN.LEFT, italic=False, anchor=MSO_ANCHOR.TOP):
-    tb = slide.shapes.add_textbox(x, y, w, h)
+    tb = slide.shapes.add_textbox(int(x), int(y), int(w), int(h))
     tf = tb.text_frame; tf.word_wrap = True; tf.vertical_anchor = anchor
     for m in ("margin_left", "margin_right", "margin_top", "margin_bottom"):
         setattr(tf, m, 0)
-    lines = txt.split("\n")
-    for i, line in enumerate(lines):
+    for i, line in enumerate(txt.split("\n")):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
         p.alignment = align
         r = p.add_run(); r.text = line
@@ -44,7 +45,7 @@ def _text(slide, x, y, w, h, txt, size=9, bold=False, color=None, align=PP_ALIGN
     return tb
 
 def _rect(slide, x, y, w, h, fill, line=None, shape=MSO_SHAPE.RECTANGLE):
-    s = slide.shapes.add_shape(shape, x, y, w, h)
+    s = slide.shapes.add_shape(shape, int(x), int(y), int(w), int(h))
     s.fill.solid(); s.fill.fore_color.rgb = fill
     if line is None:
         s.line.fill.background()
@@ -61,7 +62,7 @@ def _line(slide, x1, y1, x2, y2, color, width=1.5):
 def _dot(slide, cx, cy, color, estimated):
     s = slide.shapes.add_shape(MSO_SHAPE.OVAL, int(cx - DOT / 2), int(cy - DOT / 2), DOT, DOT)
     s.shadow.inherit = False
-    if estimated:  # estimado = anel (contorno grosso, miolo branco)
+    if estimated:
         s.fill.solid(); s.fill.fore_color.rgb = C["white"]; s.line.color.rgb = color; s.line.width = Pt(2.25)
     else:
         s.fill.solid(); s.fill.fore_color.rgb = color; s.line.fill.background()
@@ -74,11 +75,11 @@ def _bracket(slide, xa, xb, y_base, h, color, label):
     _line(slide, xa, y_base, xa, top, color, 1.25)
     _line(slide, xa, top, xb, top, color, 1.25)
     _line(slide, xb, top, xb, y_base, color, 1.25)
-    _text(slide, int((xa + xb) / 2 - Inches(0.6)), int(top - Inches(0.14)), Inches(1.2), Inches(0.13), label,
+    _text(slide, (xa + xb) / 2 - Inches(0.6), top - Inches(0.14), Inches(1.2), Inches(0.13), label,
           size=7, bold=True, color=color, align=PP_ALIGN.CENTER)
 
 def _spread(xs, gap):
-    """Afasta rótulos de datas próximas para não sobrepor (clusters centralizados)."""
+    """Afasta rótulos de datas próximas para não sobrepor."""
     if not xs:
         return []
     clusters = [[0]]
@@ -147,13 +148,12 @@ def build_ppt(timeline, include_inactive=False):
         s = prs.slides.add_slide(blank)
         _header(s, mol, pi, len(chunks))
         top = Inches(1.15); bottom = SH - Inches(0.55)
-        # cabeçalho de anos + grade
+        # cabeçalho de anos (sem linhas verticais dividindo os anos)
         for yy in range(y_start, y_end + 1):
             xa, xb = X(f"{yy}-01-01"), X(f"{yy+1}-01-01") if yy < y_end else X1
-            _rect(s, int(xa + Inches(0.03)), top, int(xb - xa - Inches(0.06)), Inches(0.22), C["yearbg"])
-            _text(s, int(xa), top + Inches(0.03), int(xb - xa), Inches(0.18), str(yy), size=9, bold=True,
+            _rect(s, xa + Inches(0.03), top, xb - xa - Inches(0.06), Inches(0.22), C["yearbg"])
+            _text(s, xa, top + Inches(0.03), xb - xa, Inches(0.18), str(yy), size=9, bold=True,
                   color=C["muted"], align=PP_ALIGN.CENTER)
-            _line(s, xa, top + Inches(0.25), xa, bottom, C["grid"], 0.75)
         grid_top = top + Inches(0.3)
         has_next = any(p["product"]["grp"] == "Próximos" and not p["product"]["is_libbs"] for p in chunk)
         avail = bottom - grid_top - (Inches(0.25) if has_next else 0)
@@ -163,35 +163,33 @@ def build_ppt(timeline, include_inactive=False):
             pr = p["product"]
             is_next = pr["grp"] == "Próximos" and not pr["is_libbs"]
             if is_next and not next_label_done:
-                _rect(s, Inches(0.1), y, SW - Inches(0.2), int(bottom - y), C["nextbg"])
+                _rect(s, Inches(0.1), y, SW - Inches(0.2), bottom - y, C["nextbg"])
                 _text(s, Inches(0.2), y + Inches(0.03), Inches(4), Inches(0.18), "Próximos possíveis concorrentes:",
                       size=9, bold=True, color=C["muted"])
                 y += Inches(0.25); next_label_done = True
             if pr["is_libbs"]:
                 _rect(s, Inches(0.1), y + Inches(0.03), SW - Inches(0.2), rh - Inches(0.06), C["libbsbg"])
-            # etiqueta lateral (rótulo vertical)
             tag = _rect(s, Inches(0.18), y + Inches(0.06), Inches(0.28), rh - Inches(0.12),
                         C["libbstag"] if pr["is_libbs"] else C["tag"])
             tf = tag.text_frame; tf.margin_left = tf.margin_right = 0
-            tag.text_frame.text = pr["label"] or pr["product_type"]
-            bp = tag.text_frame.paragraphs[0]; bp.alignment = PP_ALIGN.CENTER
+            tf.text = pr["label"] or pr["product_type"]
+            bp = tf.paragraphs[0]; bp.alignment = PP_ALIGN.CENTER
             for r in bp.runs:
                 r.font.size = Pt(6); r.font.bold = True; r.font.color.rgb = C["white"]
-            tag.text_frame._txBody.bodyPr.set("vert", "vert270")
+            tf._txBody.bodyPr.set("vert", "vert270")
             name = (pr["brand"] + f" ({pr['company']})") if pr["brand"] else pr["company"]
             _text(s, Inches(0.55), y + Inches(0.12), Inches(2.1), Inches(0.22), name.upper(), size=11, bold=True,
                   color=C["accent"] if pr["is_libbs"] else C["text"])
             _text(s, Inches(0.55), y + Inches(0.34), Inches(2.1), Inches(0.35), pr["presentations"], size=8,
                   color=C["accent"] if pr["is_libbs"] else C["muted"])
             _line(s, Inches(0.1), y + rh, SW - Inches(0.1), y + rh, C["grid"], 0.5)
-            # pontos
             cy = y + int(rh * 0.72)
             pts = p["points"]
             pre = [pt for pt in pts if pt["type"] in ("importacao", "bqv", "submissao")]
             post = [pt for pt in pts if pt["type"] in ("deferimento", "lancamento_min", "lancamento")]
-            for seg in (pre, post):
+            for seg in (pre, post):  # linha fina entre acontecimentos
                 if len(seg) >= 2:
-                    _line(s, X(seg[0]["date"]), cy, X(seg[-1]["date"]), cy, C["line"], 2)
+                    _line(s, X(seg[0]["date"]), cy, X(seg[-1]["date"]), cy, C["line"], LINE_WIDTH_PT)
             imp = next((pt for pt in pts if pt["type"] == "importacao"), None)
             sub = next((pt for pt in pts if pt["type"] == "submissao"), None)
             dfr = next((pt for pt in pts if pt["type"] == "deferimento"), None)
@@ -214,7 +212,7 @@ def build_ppt(timeline, include_inactive=False):
             for pt, x in zip(pts, xs):
                 _dot(s, x, cy, C[pt["type"]], pt["status"] == "Estimado")
             for pt, lx in zip(pts, _spread(xs, Inches(0.5))):
-                _text(s, int(lx - Inches(0.3)), int(cy + Inches(0.1)), Inches(0.6), Inches(0.14),
+                _text(s, lx - Inches(0.3), cy + Inches(0.1), Inches(0.6), Inches(0.14),
                       mlabel(pt["date"]), size=7.5, bold=True, color=C["text"], align=PP_ALIGN.CENTER)
             y += rh
         _legend(s)
@@ -242,8 +240,7 @@ def _premissas(prs, mol, rows):
     headers = ["Empresa", "Tipo", "Prioridade", "Base usada no bench", "n", "Mín (m)", "Média (m)", "Deferimento", "Lançamento"]
     tbl = s.shapes.add_table(len(rows) + 1, len(headers), Inches(0.35), Inches(1.0), Inches(12.6),
                              Inches(0.3) * (len(rows) + 1)).table
-    widths = [1.6, 1.0, 1.0, 3.4, 0.5, 0.8, 0.9, 1.7, 1.7]
-    for i, w in enumerate(widths):
+    for i, w in enumerate([1.6, 1.0, 1.0, 3.4, 0.5, 0.8, 0.9, 1.7, 1.7]):
         tbl.columns[i].width = Inches(w)
     for j, h in enumerate(headers):
         tbl.cell(0, j).text = h
