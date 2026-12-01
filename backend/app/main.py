@@ -394,6 +394,6 @@ def ppt(mid: int, include_inactive: bool = False, user=Depends(current_user)):
 def audit_list(user=Depends(require("admin"))):
     return db.all_("SELECT * FROM audit_log ORDER BY id DESC LIMIT 300")
 
-@app.get("/api/health")
+@app.api_route("/api/health", methods=["GET", "HEAD"])
 def health():
     return {"ok": True}
