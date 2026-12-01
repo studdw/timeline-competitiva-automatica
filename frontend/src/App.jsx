@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from "react";
-import { api, download, setToken, hasToken, setLogoutHandler } from "./api.js";
+import { api, download, setToken, hasToken, setLogoutHandler, warmUp } from "./api.js";
 import { SOURCES, sourceUrl } from "./sources.js";
 
 const EV_LABEL = { importacao: "1ª Importação", bqv: "BQV", submissao: "Submissão", deferimento: "Deferimento",
@@ -21,11 +21,13 @@ const Sel = ({ value, onChange, options, ...p }) => (
   <select value={value} onChange={(e) => onChange(e.target.value)} {...p}>
     {options.map((o) => (typeof o === "string" ? <option key={o} value={o}>{EV_LABEL[o] || o}</option> : <option key={o.v} value={o.v}>{o.l}</option>))}
   </select>);
+const Loading = () => <p className="muted">Carregando...</p>;
 
 /* ---------------- Login ---------------- */
 function Login({ onLogin }) {
   const [email, setEmail] = useState(""); const [password, setPassword] = useState("");
   const a = useAsync();
+  useEffect(() => { warmUp(); }, []); // acorda o Render enquanto a pessoa digita
   const submit = (e) => { e.preventDefault(); a.run(async () => {
     const r = await api("/api/auth/login", { method: "POST", body: { email, password } });
     setToken(r.token); onLogin(r.user);
@@ -112,7 +114,6 @@ function ProductCard({ p, meta, companies, user, reload, a }) {
         {"deferimento_lancamento_real_meses" in p.intervals && <span>Deferimento → Lançamento: <b>{p.intervals.deferimento_lancamento_real_meses} m</b></span>}
         {b && <span className="muted">Base: {b.basis} (n={b.n}, melhor: {b.best})</span>}
       </div>
-      {p.alerts.map((al, i) => <div key={i} className="msg warn">⚠ {al}</div>)}
 
       <details>
         <summary>Datas cadastradas ({p.events.length})</summary>
@@ -139,7 +140,7 @@ function MoleculeView({ id, meta, companies, user, onBack }) {
   const a = useAsync();
   const reload = useCallback(() => api(`/api/molecules/${id}/timeline`).then(setT), [id]);
   useEffect(() => { a.run(reload); }, [reload]);
-  if (!t) return <><Msg err={a.err} /><p>Carregando...</p></>;
+  if (!t) return <><Msg err={a.err} /><Loading /></>;
   const m = t.molecule;
   return (
     <div>
@@ -161,7 +162,7 @@ function MoleculeView({ id, meta, companies, user, onBack }) {
 }
 
 function Molecules({ meta, companies, user }) {
-  const [list, setList] = useState([]); const [area, setArea] = useState(""); const [sel, setSel] = useState(null);
+  const [list, setList] = useState(null); const [area, setArea] = useState(""); const [sel, setSel] = useState(null);
   const [f, setF] = useState({ name: "", area: "SNC", notes: "" }); const a = useAsync();
   const load = useCallback(() => api(`/api/molecules${area ? `?area=${encodeURIComponent(area)}` : ""}`).then(setList), [area]);
   useEffect(() => { a.run(load); }, [load]);
@@ -171,9 +172,11 @@ function Molecules({ meta, companies, user }) {
       <div className="title-row"><h2>Timelines por molécula</h2>
         <Sel value={area} onChange={setArea} options={[{ v: "", l: "Todas as áreas" }, ...meta.areas.map((x) => ({ v: x, l: x }))]} /></div>
       <Msg err={a.err} ok={a.ok} />
-      <div className="tiles">{list.map((m) => (
-        <button key={m.id} className="tile" onClick={() => setSel(m.id)}><b>{m.name}</b><span className="pill">{m.area}</span></button>))}
-        {!list.length && <p className="muted">Nenhuma molécula cadastrada.</p>}</div>
+      {!list ? <Loading /> : <div className="tiles">{list.map((m) => (
+        // pré-carrega a timeline ao passar o mouse: abre instantâneo no clique
+        <button key={m.id} className="tile" onMouseEnter={() => api(`/api/molecules/${m.id}/timeline`).catch(() => {})}
+          onClick={() => setSel(m.id)}><b>{m.name}</b><span className="pill">{m.area}</span></button>))}
+        {!list.length && <p className="muted">Nenhuma molécula cadastrada.</p>}</div>}
       {can(user, "admin", "editor") && <form className="card row-form" onSubmit={(e) => { e.preventDefault(); a.run(async () => { await api("/api/molecules", { method: "POST", body: f }); setF({ ...f, name: "", notes: "" }); await load(); }, "Molécula criada"); }}>
         <b>Nova molécula</b><input placeholder="Nome" value={f.name} maxLength={80} onChange={(e) => setF({ ...f, name: e.target.value })} required />
         <Sel value={f.area} onChange={(v) => setF({ ...f, area: v })} options={meta.areas} />
@@ -185,7 +188,7 @@ function Molecules({ meta, companies, user }) {
 function Benchmarks() {
   const [b, setB] = useState(null); const a = useAsync();
   useEffect(() => { a.run(() => api("/api/benchmarks").then(setB)); }, []);
-  if (!b) return <><Msg err={a.err} /><p>Carregando...</p></>;
+  if (!b) return <><Msg err={a.err} /><Loading /></>;
   const T = ({ rows, first }) => (
     <table><thead><tr><th>Área</th>{first && <th>{first[0]}</th>}<th>n</th><th>Mínimo (m)</th><th>Média (m)</th><th>Mediana (m)</th><th>Máximo (m)</th><th>Melhor lançamento</th><th>% confirmado</th></tr></thead>
       <tbody>{rows.map((r, i) => <tr key={i}><td>{r.area}</td>{first && <td>{r[first[1]]}</td>}<td>{r.n}</td><td className="min">{r.min}</td><td className="mean">{r.mean}</td><td>{r.median}</td><td>{r.max}</td><td>{r.best}</td><td>{Math.round(r.confirmed_share * 100)}%</td></tr>)}</tbody></table>);
@@ -201,7 +204,7 @@ function Benchmarks() {
 
 /* ---------------- Histórico ---------------- */
 function History({ meta, companies, user }) {
-  const [rows, setRows] = useState([]); const [area, setArea] = useState("");
+  const [rows, setRows] = useState(null); const [area, setArea] = useState("");
   const blank = { area: "SNC", company: companies[0]?.name || "", product_name: "", molecule: "", product_type: "Genérico", registration_date: "", launch_date: "", confirmed: false, include: true, source: "PMB/IQVIA", notes: "" };
   const [f, setF] = useState(blank); const a = useAsync(); const editor = can(user, "admin", "editor");
   const load = useCallback(() => api(`/api/history${area ? `?area=${encodeURIComponent(area)}` : ""}`).then(setRows), [area]);
@@ -228,15 +231,15 @@ function History({ meta, companies, user }) {
           <div className="actions"><button>Adicionar</button></div></form>
         <p className="small muted">Importar CSV (separador ; ou ,) com colunas: area;company;product_name;molecule;product_type;registration_date;launch_date;confirmed;source (datas AAAA-MM-DD)</p>
         <input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files[0] && upload(e.target.files[0])} /></div>}
-      <table><thead><tr><th>Área</th><th>Empresa</th><th>Produto</th><th>Molécula</th><th>Tipo</th><th>Registro</th><th>Lançamento</th><th>Meses</th><th>Confirmado</th><th>Incluir no cálculo</th></tr></thead>
+      {!rows ? <Loading /> : <table><thead><tr><th>Área</th><th>Empresa</th><th>Produto</th><th>Molécula</th><th>Tipo</th><th>Registro</th><th>Lançamento</th><th>Meses</th><th>Confirmado</th><th>Incluir no cálculo</th></tr></thead>
         <tbody>{rows.map((r) => <tr key={r.id} className={r.include ? "" : "inactive"}><td>{r.area}</td><td>{r.company}</td><td>{r.product_name}</td><td>{r.molecule}</td><td>{r.product_type}</td>
           <td>{fmt(r.registration_date)}</td><td>{fmt(r.launch_date)}</td><td><b>{r.months}</b></td>
           <td><input type="checkbox" disabled={!editor} checked={!!r.confirmed} onChange={() => flags(r, "confirmed")} aria-label="Confirmado" /></td>
-          <td><input type="checkbox" disabled={!editor} checked={!!r.include} onChange={() => flags(r, "include")} aria-label="Incluir" /></td></tr>)}</tbody></table>
+          <td><input type="checkbox" disabled={!editor} checked={!!r.include} onChange={() => flags(r, "include")} aria-label="Incluir" /></td></tr>)}</tbody></table>}
     </div>);
 }
 
-/* ---------------- Empresas / Fontes / Alertas / Usuários ---------------- */
+/* ---------------- Empresas / Fontes / Usuários ---------------- */
 function Companies({ companies, reload, user }) {
   const [f, setF] = useState({ name: "", aliases: "" }); const a = useAsync();
   return (<div><h2>Empresas (lista única)</h2><p className="muted">Apelidos separados por ; (ex.: Brainfarma;Neo Química) são convertidos automaticamente.</p>
@@ -251,14 +254,6 @@ function Sources() {
   return (<div><h2>Onde consultar cada data</h2><p className="muted">A coleta é manual: abra a fonte, confirme a data e cole o link de evidência no cadastro.</p>
     <div className="tiles">{SOURCES.map((s, i) => (<a key={i} className="tile" href={sourceUrl(s, "")} target="_blank" rel="noopener noreferrer">
       <span className="pill">{EV_LABEL[s.key] || "Geral"}</span><b>{s.name}</b><span className="small">{s.what}</span><span className="small muted">{s.note}</span></a>))}</div></div>);
-}
-
-function Alerts() {
-  const [rows, setRows] = useState(null); const a = useAsync();
-  useEffect(() => { a.run(() => api("/api/alerts").then(setRows)); }, []);
-  return (<div><h2>Alertas de datas vencidas</h2><Msg err={a.err} />
-    {rows && !rows.length && <p className="muted">Nenhuma data estimada vencida. 👍</p>}
-    {rows && rows.map((r, i) => <div key={i} className="msg warn"><b>{r.molecule} · {r.company}:</b> {r.alert}</div>)}</div>);
 }
 
 function Users({ user }) {
@@ -292,13 +287,17 @@ export default function App() {
   useEffect(() => { setLogoutHandler(logout); }, [logout]);
   const loadCompanies = useCallback(() => api("/api/companies").then(setCompanies), []);
   const boot = useCallback(async () => {
-    try { const [u, m] = await Promise.all([api("/api/auth/me"), api("/api/meta")]); setUser(u); setMeta(m); await loadCompanies(); }
-    catch (e) { setErr(e.message); }
-  }, [loadCompanies]);
+    try {
+      // tudo em paralelo + pré-carrega os benchmarks em segundo plano
+      const [u, m, c] = await Promise.all([api("/api/auth/me"), api("/api/meta"), api("/api/companies")]);
+      setUser(u); setMeta(m); setCompanies(c);
+      api("/api/benchmarks").catch(() => {});
+    } catch (e) { setErr(e.message); }
+  }, []);
   useEffect(() => { if (hasToken()) boot(); }, [boot]);
   if (!user) return <Login onLogin={() => boot()} />;
   if (!meta) return <p className="pad">Carregando... {err}</p>;
-  const tabs = [["timelines", "Timelines"], ["bench", "Benchmarks"], ["hist", "Histórico"], ["comp", "Empresas"], ["src", "Fontes"], ["alert", "Alertas"],
+  const tabs = [["timelines", "Timelines"], ["bench", "Benchmarks"], ["hist", "Histórico"], ["comp", "Empresas"], ["src", "Fontes"],
     ...(user.role === "admin" ? [["users", "Usuários"]] : []), ["pwd", "Senha"]];
   return (
     <div>
@@ -310,7 +309,6 @@ export default function App() {
         {page === "hist" && <History meta={meta} companies={companies} user={user} />}
         {page === "comp" && <Companies companies={companies} reload={loadCompanies} user={user} />}
         {page === "src" && <Sources />}
-        {page === "alert" && <Alerts />}
         {page === "users" && <Users user={user} />}
         {page === "pwd" && <Password />}
       </main>
