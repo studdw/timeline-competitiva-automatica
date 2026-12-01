@@ -1,4 +1,4 @@
-import os, importlib
+import os
 os.environ["DATABASE_URL"] = "sqlite:///./test_timeline.db"
 os.environ["SEED_DEMO"] = "true"
 if os.path.exists("test_timeline.db"):
@@ -45,17 +45,28 @@ def test_leitor_nao_edita(c):
 
 def test_seed_e_calculo_brexpiprazol(c):
     h = login(c)
-    mols = c.get("/api/molecules", headers=h).json()
-    brex = next(m for m in mols if m["name"] == "Brexpiprazol")
+    brex = next(m for m in c.get("/api/molecules", headers=h).json() if m["name"] == "Brexpiprazol")
     t = c.get(f"/api/molecules/{brex['id']}/timeline", headers=h).json()
     ems = next(p for p in t["products"] if p["product"]["company"] == "EMS")
-    assert ems["benchmark"]["basis"] == "EMS em SNC"
-    assert ems["benchmark"]["mean"] == 10.5          # igual à planilha (10,47)
+    assert ems["benchmark"]["basis"] == "EMS em SNC" and ems["benchmark"]["mean"] == 10.5
     assert ems["intervals"]["submissao_deferimento_meses"] == 24.0
+    assert len(ems["events"]) == 4 and "alerts" not in ems
     hyp = next(p for p in t["products"] if p["product"]["company"] == "Hypera")
-    assert hyp["intervals"]["submissao_deferimento_meses"] == 18.0  # prioritária
+    assert hyp["intervals"]["submissao_deferimento_meses"] == 18.0
     tor = next(p for p in t["products"] if p["product"]["company"] == "Torrent")
-    assert tor["benchmark"]["mean"] == 8.3            # igual à planilha (8,32)
+    assert tor["benchmark"]["mean"] == 8.3
+
+def test_cache_atualiza_apos_alteracao(c):
+    h = login(c)
+    t1 = c.get("/api/molecules/1/timeline", headers=h).json()
+    tor = next(p for p in t1["products"] if p["product"]["company"] == "Torrent")
+    r = c.post(f"/api/products/{tor['product']['id']}/events", headers=h,
+               json={"event_type": "deferimento", "date": "2027-10-01", "status": "Estimado", "source": "Interno Libbs"})
+    assert r.status_code == 200
+    t2 = c.get("/api/molecules/1/timeline", headers=h).json()
+    tor2 = next(p for p in t2["products"] if p["product"]["company"] == "Torrent")
+    assert any(pt["type"] == "deferimento" and pt["date"] == "2027-10-01" for pt in tor2["points"])
+    c.delete(f"/api/events/{r.json()['id']}", headers=h)
 
 def test_fluxo_editor_e_validacoes(c):
     h = login(c, "editor@libbs.com.br", "Editor12345")
@@ -65,36 +76,38 @@ def test_fluxo_editor_e_validacoes(c):
     ev = lambda t, d, st="Real", src="DOU": c.post(f"/api/products/{pid}/events", headers=h,
                                                  json={"event_type": t, "date": d, "status": st, "source": src})
     assert ev("submissao", "2025-01-10").status_code == 200
-    assert ev("importacao", "2025-05-01").status_code == 400          # importação depois da submissão
-    assert ev("submissao", "2025-02-10").status_code == 400           # duplicada
-    assert ev("deferimento", "2030-01-01").status_code == 400         # real no futuro
+    assert ev("importacao", "2025-05-01").status_code == 400
+    assert ev("submissao", "2025-02-10").status_code == 400
+    assert ev("deferimento", "2030-01-01").status_code == 400
     assert ev("deferimento", "2027-01-10", "Estimado").status_code == 200
-    assert ev("lancamento", "2026-12-01", "Estimado").status_code == 400  # antes do deferimento
-    assert ev("bqv", "13/05/2024").status_code == 422                 # formato errado
+    assert ev("lancamento", "2026-12-01", "Estimado").status_code == 400
+    assert ev("bqv", "13/05/2024").status_code == 422
     r = c.post(f"/api/products/{pid}/events", headers=h, json={"event_type": "bqv", "date": "2024-05-13", "status": "Real",
                                                                "source": "Plataforma Brasil", "evidence_url": "javascript:alert(1)"})
-    assert r.status_code == 422                                       # link inseguro
-    t = c.get(f"/api/molecules/{mid}/timeline", headers=h).json()
-    p = t["products"][0]
-    assert p["product"]["company"] == "Hypera"                        # apelido normalizado
-    assert p["benchmark"]["basis"].startswith("Hypera")               # sem dados de Derma -> usa histórico da empresa
+    assert r.status_code == 422
+    p = c.get(f"/api/molecules/{mid}/timeline", headers=h).json()["products"][0]
+    assert p["product"]["company"] == "Hypera" and p["benchmark"]["basis"].startswith("Hypera")
 
 def test_import_csv_e_bench(c):
     h = login(c)
+    assert "Dermatologia" in c.get("/api/benchmarks", headers=h).json()["areas_sem_dados"]
     csv_txt = ("area;company;product_name;molecule;product_type;registration_date;launch_date;confirmed;source\n"
                "Dermatologia;Germed;Tacrolimo pomada;Tacrolimo;Genérico;2018-01-02;2018-09-01;sim;PMB\n"
                "Dermatologia;EmpresaX;X;X;Genérico;2018-01-02;2018-09-01;sim;PMB\n")
     r = c.post("/api/history/import", headers=h, files={"file": ("h.csv", csv_txt.encode(), "text/csv")}).json()
     assert r["importadas"] == 1 and len(r["erros"]) == 1
-    b = c.get("/api/benchmarks", headers=h).json()
-    assert "Dermatologia" not in b["areas_sem_dados"]
+    assert "Dermatologia" not in c.get("/api/benchmarks", headers=h).json()["areas_sem_dados"]  # cache invalidado
+
+def test_alertas_removido(c):
+    assert c.get("/api/alerts", headers=login(c)).status_code == 404
+
+def test_gzip(c):
+    r = c.get("/api/benchmarks", headers={**login(c), "Accept-Encoding": "gzip"})
+    assert r.headers.get("content-encoding") == "gzip"
 
 def test_ppt(c):
-    h = login(c)
-    r = c.get("/api/molecules/1/ppt", headers=h)
+    r = c.get("/api/molecules/1/ppt", headers=login(c))
     assert r.status_code == 200 and r.content[:2] == b"PK" and len(r.content) > 20000
 
 def test_auditoria(c):
-    h = login(c)
-    logs = c.get("/api/audit", headers=h).json()
-    assert any(l["action"] == "export_ppt" for l in logs)
+    assert any(l["action"] == "export_ppt" for l in c.get("/api/audit", headers=login(c)).json())
