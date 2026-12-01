@@ -15,7 +15,6 @@ COMPANIES = [
 
 SRC_SNC = "Análise Competitiva - Brexpiprazol.xlsx (abas Lanç SNC, 02/10/2026)"
 G, S, N = "Genérico", "Similar", "Novo"
-# (empresa, produto, molécula, tipo, registro, início comercialização, incluir_no_cálculo)
 HIST_SNC = [
     ("Zydus", "BENZ RIZATRIPTA MG", "Rizatriptana", G, "2023-03-20", "2024-05-01", 1),
     ("Zydus", "ZYPTAN", "Rizatriptana", S, "2023-04-17", "2024-01-01", 1),
@@ -80,8 +79,6 @@ HIST_CARDIO = [
     ("Libbs", "Empatiq", "Empagliflozina", S, "2026-07-20", "2026-11-09", 1),
 ]
 
-# Brexpiprazol: (empresa, marca, tipo, prioridade, rótulo, apresentações, grupo, libbs, ordem, ativo, eventos)
-# evento = (tipo, data, status, fonte, nota)
 BREX = [
     ("EMS", "", G, "Ordinária", "1º Genérico", "0,5mg, 1mg, 2mg e 3mg", "Atual", 0, 1, 1, [
         ("importacao", "2023-05-01", "Real", "LogComex", "Importação de IFA a partir de mai/23"),

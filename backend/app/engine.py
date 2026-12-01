@@ -1,9 +1,7 @@
 """Motor de cálculo: intervalos, benchmarks e estimativas. Nenhum tempo é digitado à mão.
 
-Desempenho:
-- Empresas/apelidos carregados 1x por cálculo (antes: 1 consulta por linha do histórico).
-- Eventos de uma molécula buscados em 1 consulta (antes: 1 por produto).
-- Cache em memória de histórico, benchmarks e timelines; limpo automaticamente a cada alteração.
+Desempenho: empresas e histórico carregados 1x por cálculo, eventos da molécula em 1 consulta,
+cache em memória limpo automaticamente a cada alteração.
 """
 import statistics, threading, unicodedata
 from datetime import date, timedelta
@@ -12,24 +10,24 @@ from . import config, db
 def d(s):
     return date.fromisoformat(s) if s else None
 
-def months_between(a: date, b: date) -> float:
+def months_between(a, b):
     return (b - a).days / config.DIAS_POR_MES
 
-def add_months(a: date, m: float) -> date:
+def add_months(a, m):
     return a + timedelta(days=round(m * config.DIAS_POR_MES))
 
-def norm(s: str) -> str:
+def norm(s):
     s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode()
     return " ".join(s.upper().split())
 
-def fmt_interval(months: float) -> str:
+def fmt_interval(months):
     if months is None:
         return ""
     if months >= 12:
         return f"{months/12:.1f} anos".replace(".", ",")
     return f"{round(months)} meses" if round(months) != 1 else "1 mês"
 
-def fmt_months(months: float) -> str:
+def fmt_months(months):
     r = round(months)
     return "1 mês" if r == 1 else f"{r} meses"
 
@@ -62,7 +60,7 @@ def _company_map():
         return m
     return _cached("companies", load)
 
-def canonical_company(name: str) -> str:
+def canonical_company(name):
     return _company_map().get(norm(name), name.strip())
 
 # ---------------- Benchmarks ----------------
@@ -85,7 +83,7 @@ def _stats(rows, basis):
             "best": f'{best["product_name"]} ({best["company"]})',
             "confirmed_share": round(sum(1 for r in rows if r["confirmed"]) / len(rows), 2)}
 
-def benchmark_for(area: str, company: str, product_type: str, rows=None):
+def benchmark_for(area, company, product_type, rows=None):
     """Hierarquia: empresa+área -> empresa -> área+tipo -> área -> geral."""
     rows = rows if rows is not None else _history_rows()
     comp = canonical_company(company)
@@ -111,11 +109,10 @@ def benchmark_table():
             if sel:
                 out["by_area"].append({"area": area, **_stats(sel, area)})
             for t in sorted({r["product_type"] for r in sel}):
-                s2 = [r for r in sel if r["product_type"] == t]
-                out["by_area_type"].append({"area": area, "product_type": t, **_stats(s2, f"{area} · {t}")})
+                out["by_area_type"].append({"area": area, "product_type": t,
+                                            **_stats([r for r in sel if r["product_type"] == t], f"{area} · {t}")})
             for c in sorted({r["company_c"] for r in sel}):
-                s3 = [r for r in sel if r["company_c"] == c]
-                out["by_company"].append({"area": area, "company": c, **_stats(s3, c)})
+                out["by_company"].append({"area": area, "company": c, **_stats([r for r in sel if r["company_c"] == c], c)})
         out["areas_sem_dados"] = [a for a in config.AREAS if not any(r["area"] == a for r in rows)]
         return out
     return _cached("benchmarks", build)
@@ -149,9 +146,8 @@ def compute_product(p, events, area, rows=None):
         add("lancamento", lan)
     elif defer_date and bench:
         launch_min = add_months(defer_date, bench["min"])
-        launch_mean = add_months(defer_date, bench["mean"])
         add("lancamento_min", dt=launch_min, status="Estimado", origin=f"deferimento + mínimo ({bench['basis']})")
-        add("lancamento", dt=launch_mean, status="Estimado", origin=f"deferimento + média ({bench['basis']})")
+        add("lancamento", dt=add_months(defer_date, bench["mean"]), status="Estimado", origin=f"deferimento + média ({bench['basis']})")
 
     intervals = {}
     if imp and sub:
@@ -168,7 +164,7 @@ def compute_product(p, events, area, rows=None):
     return {"product": p, "points": sorted(pts, key=lambda x: x["date"]), "benchmark": bench,
             "intervals": intervals, "indeferido": bool(ind)}
 
-def molecule_timeline(molecule_id: int):
+def molecule_timeline(molecule_id):
     def build():
         m = db.one("SELECT * FROM molecules WHERE id=?", (molecule_id,))
         if not m:

@@ -1,7 +1,6 @@
 """Camada de banco: SQLite local/testes e Postgres (Neon) em produção.
 
-Desempenho: em Postgres usa um POOL de conexões reaproveitadas. Antes, cada consulta abria uma
-conexão nova com o Neon (handshake TLS + login a cada query), o que era o principal gargalo.
+Desempenho: em Postgres usa um POOL de conexões reaproveitadas (evita abrir conexão nova a cada consulta).
 """
 import sqlite3
 from contextlib import contextmanager
@@ -51,11 +50,8 @@ def _get_pool():
         from psycopg_pool import ConnectionPool
         _pool = ConnectionPool(
             config.DATABASE_URL, min_size=1, max_size=5, open=True,
-            # prepare_threshold=None: obrigatório com o pooler do Neon (PgBouncer em modo transação)
-            kwargs={"row_factory": dict_row, "prepare_threshold": None},
-            check=ConnectionPool.check_connection,  # descarta conexões que o Neon derrubou ao "dormir"
-            max_idle=240,
-        )
+            kwargs={"row_factory": dict_row, "prepare_threshold": None},  # obrigatório com o pooler do Neon
+            check=ConnectionPool.check_connection, max_idle=240)
     return _pool
 
 def close():
@@ -67,11 +63,10 @@ def close():
 @contextmanager
 def tx():
     if IS_PG:
-        with _get_pool().connection() as con:  # commit/rollback automáticos
+        with _get_pool().connection() as con:
             yield con
         return
-    path = config.DATABASE_URL.replace("sqlite:///", "")
-    con = sqlite3.connect(path)
+    con = sqlite3.connect(config.DATABASE_URL.replace("sqlite:///", ""))
     con.row_factory = lambda c, r: {d[0]: r[i] for i, d in enumerate(c.description)}
     con.execute("PRAGMA foreign_keys=ON")
     try:

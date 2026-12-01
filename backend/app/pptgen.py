@@ -18,7 +18,7 @@ C = {
     "deferimento": RGBColor(0x0B, 0x1F, 0x4B), "lancamento": RGBColor(0x00, 0xA6, 0x51), "lancamento_min": RGBColor(0x00, 0xA6, 0x51),
     "min": RGBColor(0x00, 0xB0, 0xF0), "mean": RGBColor(0x70, 0x30, 0xA0), "span": RGBColor(0x7F, 0x7F, 0x7F),
 }
-LINE_WIDTH_PT = 0.75  # espessura da linha entre acontecimentos (antes 2 pt)
+LINE_WIDTH_PT = 0.75  # espessura da linha entre acontecimentos
 MESES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
 LEG = [("importacao", "1ª Importação"), ("bqv", "BQV"), ("submissao", "Submissão"), ("deferimento", "Deferimento"),
        ("lancamento", "Lançamento")]
@@ -122,7 +122,8 @@ def _legend(slide):
         _text(slide, x + Inches(0.42), y, Inches(1.2), Inches(0.18), lab, size=9, bold=True, color=C["muted"])
         x += Inches(1.6)
 
-def _ordered(products, include_inactive):
+def ordered(products, include_inactive):
+    """Ordem das linhas no slide: Atual -> Libbs -> Próximos (cada grupo pela 'ordem no slide')."""
     ps = [p for p in products if include_inactive or (p["product"]["active"] and not p["indeferido"])]
     atual = [p for p in ps if p["product"]["grp"] == "Atual" and not p["product"]["is_libbs"]]
     libbs = [p for p in ps if p["product"]["is_libbs"]]
@@ -130,11 +131,11 @@ def _ordered(products, include_inactive):
     key = lambda p: (p["product"]["sort_order"], p["product"]["id"])
     return sorted(atual, key=key) + sorted(libbs, key=key) + sorted(prox, key=key)
 
-def build_ppt(timeline, include_inactive=False):
+def build_ppt(timeline, include_inactive=False, premissas=True):
     prs = Presentation(); prs.slide_width, prs.slide_height = SW, SH
     blank = prs.slide_layouts[6]
     mol = timeline["molecule"]["name"]
-    rows = _ordered(timeline["products"], include_inactive)
+    rows = ordered(timeline["products"], include_inactive)
     all_dates = [date.fromisoformat(pt["date"]) for p in rows for pt in p["points"]] or [date.today()]
     y_start, y_end = min(all_dates).year, max(all_dates).year
     span_days = (date(y_end + 1, 1, 1) - date(y_start, 1, 1)).days
@@ -148,8 +149,7 @@ def build_ppt(timeline, include_inactive=False):
         s = prs.slides.add_slide(blank)
         _header(s, mol, pi, len(chunks))
         top = Inches(1.15); bottom = SH - Inches(0.55)
-        # cabeçalho de anos (sem linhas verticais dividindo os anos)
-        for yy in range(y_start, y_end + 1):
+        for yy in range(y_start, y_end + 1):  # faixas de anos (sem linhas verticais)
             xa, xb = X(f"{yy}-01-01"), X(f"{yy+1}-01-01") if yy < y_end else X1
             _rect(s, xa + Inches(0.03), top, xb - xa - Inches(0.06), Inches(0.22), C["yearbg"])
             _text(s, xa, top + Inches(0.03), xb - xa, Inches(0.18), str(yy), size=9, bold=True,
@@ -187,7 +187,7 @@ def build_ppt(timeline, include_inactive=False):
             pts = p["points"]
             pre = [pt for pt in pts if pt["type"] in ("importacao", "bqv", "submissao")]
             post = [pt for pt in pts if pt["type"] in ("deferimento", "lancamento_min", "lancamento")]
-            for seg in (pre, post):  # linha fina entre acontecimentos
+            for seg in (pre, post):
                 if len(seg) >= 2:
                     _line(s, X(seg[0]["date"]), cy, X(seg[-1]["date"]), cy, C["line"], LINE_WIDTH_PT)
             imp = next((pt for pt in pts if pt["type"] == "importacao"), None)
@@ -217,7 +217,8 @@ def build_ppt(timeline, include_inactive=False):
             y += rh
         _legend(s)
         s.notes_slide.notes_text_frame.text = _notes(chunk)
-    _premissas(prs, mol, rows)
+    if premissas:
+        _premissas(prs, mol, rows)
     buf = io.BytesIO(); prs.save(buf); buf.seek(0)
     return buf
 
@@ -225,7 +226,7 @@ def _notes(chunk):
     out = ["Premissas geradas pelo sistema:"]
     for p in chunk:
         b = p["benchmark"]; pr = p["product"]
-        base = f"{b['basis']} (n={b['n']}, mín {b['min']}m, média {b['mean']}m)" if b else "sem base"
+        base = f"{b['basis']} (n={b['n']}, mín {b['min']}m, média {b['mean']}m)" if b else "sem base (datas digitadas)"
         out.append(f"- {pr['company']} {pr['product_type']}: {base}")
         for pt in p["points"]:
             if pt["origin"] != "cadastro":

@@ -1,7 +1,7 @@
 import csv, io, re
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
-from typing import Optional, Literal
+from typing import Optional, Literal, Dict, List
 from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -24,19 +24,18 @@ async def lifespan(_app):
 app = FastAPI(lifespan=lifespan, title="Timeline Competitiva Libbs",
               docs_url=None if config.ENV == "production" else "/docs", redoc_url=None,
               openapi_url=None if config.ENV == "production" else "/openapi.json")
-app.add_middleware(GZipMiddleware, minimum_size=1000)  # respostas JSON grandes ~5x menores
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(CORSMiddleware, allow_origins=config.FRONTEND_ORIGINS, allow_credentials=False,
                    allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"],
-                   max_age=86400)  # navegador guarda o preflight por 24h (menos idas ao servidor)
+                   max_age=86400)
 
 @app.middleware("http")
 async def security_and_cache(request: Request, call_next):
     if int(request.headers.get("content-length") or 0) > 2_000_000:
         return JSONResponse({"detail": "Payload muito grande"}, status_code=413)
     resp = await call_next(request)
-    # Qualquer alteração bem-sucedida limpa o cache de cálculos
     if request.method in ("POST", "PUT", "DELETE") and resp.status_code < 400 \
-            and not request.url.path.startswith("/api/auth"):
+            and not request.url.path.startswith(("/api/auth", "/api/manual")):
         engine.invalidate()
     resp.headers.update({"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
                          "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
@@ -54,6 +53,9 @@ def audit(user, action, entity, eid=None, detail=""):
 
 # ---------------- Schemas ----------------
 Txt = lambda n: Field(default="", max_length=n)
+AreaT = Literal["Cardiometabólica", "SNC", "Dermatologia"]
+TipoT = Literal["Genérico", "Similar", "Clone", "Novo", "Inovador", "Biológico"]
+
 def check_date(v):
     try:
         dt = date.fromisoformat(v)
@@ -84,12 +86,10 @@ class CompanyIn(BaseModel):
     name: str = Field(min_length=2, max_length=80); aliases: str = Txt(300)
 
 class MoleculeIn(BaseModel):
-    name: str = Field(min_length=2, max_length=80); area: Literal["Cardiometabólica", "SNC", "Dermatologia"]
-    notes: str = Txt(2000)
+    name: str = Field(min_length=2, max_length=80); area: AreaT; notes: str = Txt(2000)
 
 class ProductIn(BaseModel):
-    company: str = Field(min_length=2, max_length=80); brand: str = Txt(80)
-    product_type: Literal["Genérico", "Similar", "Clone", "Novo", "Inovador", "Biológico"]
+    company: str = Field(min_length=2, max_length=80); brand: str = Txt(80); product_type: TipoT
     priority: Literal["Ordinária", "Prioritária"] = "Ordinária"
     label: str = Txt(40); presentations: str = Txt(160); grp: Literal["Atual", "Próximos"] = "Atual"
     is_libbs: bool = False; active: bool = True; sort_order: int = Field(default=0, ge=0, le=999); notes: str = Txt(2000)
@@ -112,15 +112,41 @@ class EventIn(BaseModel):
         return v
 
 class HistoryIn(BaseModel):
-    area: Literal["Cardiometabólica", "SNC", "Dermatologia"]; company: str = Field(min_length=2, max_length=80)
+    area: AreaT; company: str = Field(min_length=2, max_length=80)
     product_name: str = Field(min_length=1, max_length=120); molecule: str = Field(min_length=2, max_length=120)
-    product_type: Literal["Genérico", "Similar", "Clone", "Novo", "Inovador", "Biológico"]
-    registration_date: str; launch_date: str; confirmed: bool = False; include: bool = True
+    product_type: TipoT; registration_date: str; launch_date: str; confirmed: bool = False; include: bool = True
     source: str = Txt(120); notes: str = Txt(500)
     @field_validator("registration_date", "launch_date")
     @classmethod
     def vdates(cls, v):
         return check_date(v)
+
+# ---- Crie Manualmente ----
+ManualEv = Literal["importacao", "bqv", "submissao", "deferimento", "lancamento_min", "lancamento"]
+MANUAL_LABEL = {"importacao": "1ª importação", "bqv": "BQV", "submissao": "submissão", "deferimento": "deferimento",
+                "lancamento_min": "lançamento mínimo", "lancamento": "lançamento"}
+
+class ManualDate(BaseModel):
+    date: str; estimated: bool = False
+    @field_validator("date")
+    @classmethod
+    def vdate(cls, v):
+        v = v.strip()
+        if re.fullmatch(r"\d{4}-\d{2}", v):  # campo "mês/ano" do navegador
+            v += "-01"
+        return check_date(v)
+
+class ManualRow(BaseModel):
+    company: str = Field(min_length=1, max_length=80); brand: str = Txt(80)
+    product_type: TipoT = "Genérico"; priority: Literal["Ordinária", "Prioritária"] = "Ordinária"
+    label: str = Txt(40); presentations: str = Txt(160); grp: Literal["Atual", "Próximos"] = "Atual"
+    is_libbs: bool = False
+    dates: Dict[ManualEv, ManualDate] = Field(default_factory=dict)
+
+class ManualIn(BaseModel):
+    title: str = Field(min_length=2, max_length=80); area: AreaT = "SNC"
+    auto_estimate: bool = False; include_premissas: bool = True
+    rows: List[ManualRow] = Field(min_length=1, max_length=30)
 
 # ---------------- Auth ----------------
 @app.post("/api/auth/login")
@@ -222,7 +248,7 @@ def del_molecule(mid: int, user=Depends(require("admin"))):
 
 @app.get("/api/molecules/{mid}/timeline")
 def timeline(mid: int, user=Depends(current_user)):
-    t = engine.molecule_timeline(mid)  # já inclui os eventos de cada produto (1 consulta só)
+    t = engine.molecule_timeline(mid)
     if not t:
         raise HTTPException(404, "Molécula não encontrada")
     return t
@@ -318,7 +344,7 @@ def del_event(eid: int, user=Depends(require("admin", "editor"))):
     audit(user, "delete", "event", eid)
     return {"ok": True}
 
-# ---------------- Histórico de lançamentos / benchmarks ----------------
+# ---------------- Histórico / benchmarks ----------------
 @app.get("/api/history")
 def history(area: Optional[str] = None, user=Depends(current_user)):
     rows = db.all_("SELECT * FROM launch_history " + ("WHERE area=? " if area else "") + "ORDER BY area, company, launch_date",
@@ -356,7 +382,7 @@ def del_history(hid: int, user=Depends(require("admin"))):
 
 @app.post("/api/history/import")
 async def import_history(file: UploadFile = File(...), user=Depends(require("admin", "editor"))):
-    """CSV (; ou ,) com colunas: area;company;product_name;molecule;product_type;registration_date;launch_date;confirmed;source"""
+    """CSV (; ou ,): area;company;product_name;molecule;product_type;registration_date;launch_date;confirmed;source"""
     raw = (await file.read())[:1_000_000]
     text = raw.decode("utf-8-sig", errors="replace")
     sep = ";" if text.count(";") > text.count(",") else ","
@@ -366,8 +392,7 @@ async def import_history(file: UploadFile = File(...), user=Depends(require("adm
             data = {k.strip(): (v or "").strip() for k, v in row.items() if k}
             data["confirmed"] = data.get("confirmed", "").lower() in ("1", "sim", "true", "s")
             data["include"] = data.get("include", "1").lower() not in ("0", "nao", "não", "false", "n")
-            body = HistoryIn(**data)
-            _ins_hist(body, user); ok += 1
+            _ins_hist(HistoryIn(**data), user); ok += 1
         except Exception as e:
             errors.append(f"linha {i}: {getattr(e, 'detail', None) or str(e)[:200]}")
     audit(user, "import", "history", None, f"{ok} linhas")
@@ -377,7 +402,7 @@ async def import_history(file: UploadFile = File(...), user=Depends(require("adm
 def benchmarks(user=Depends(current_user)):
     return engine.benchmark_table()
 
-# ---------------- PPT ----------------
+# ---------------- PPT de molécula cadastrada ----------------
 @app.get("/api/molecules/{mid}/ppt")
 def ppt(mid: int, include_inactive: bool = False, user=Depends(current_user)):
     from .pptgen import build_ppt
@@ -389,6 +414,68 @@ def ppt(mid: int, include_inactive: bool = False, user=Depends(current_user)):
     audit(user, "export_ppt", "molecule", mid)
     return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
                              headers={"Content-Disposition": f'attachment; filename="Timeline_{safe}.pptx"'})
+
+# ---------------- Crie Manualmente (nada é salvo no banco) ----------------
+MANUAL_CHAIN = ["importacao", "submissao", "deferimento", "lancamento_min", "lancamento"]
+
+def _ml(iso):
+    return f"{iso[5:7]}/{iso[:4]}"
+
+def _manual_timeline(body: ManualIn):
+    problems, products = [], []
+    hist = engine._history_rows() if body.auto_estimate else None
+    for i, r in enumerate(body.rows):
+        name = f"Linha {i + 1} ({r.company.strip()})"
+        ds = {k: v for k, v in r.dates.items()}
+        if not ds:
+            problems.append(f"{name}: informe pelo menos uma data.")
+            continue
+        present = [k for k in MANUAL_CHAIN if k in ds]
+        for a, b in zip(present, present[1:]):
+            if ds[b].date < ds[a].date:
+                problems.append(f"{name}: {MANUAL_LABEL[b]} ({_ml(ds[b].date)}) está antes de {MANUAL_LABEL[a]} ({_ml(ds[a].date)}).")
+        if "bqv" in ds and "importacao" in ds and ds["bqv"].date < ds["importacao"].date:
+            problems.append(f"{name}: BQV ({_ml(ds['bqv'].date)}) está antes da 1ª importação ({_ml(ds['importacao'].date)}).")
+        if "bqv" in ds and "deferimento" in ds and ds["bqv"].date > ds["deferimento"].date:
+            problems.append(f"{name}: BQV ({_ml(ds['bqv'].date)}) está depois do deferimento ({_ml(ds['deferimento'].date)}).")
+        p = {"id": i + 1, "company": r.company.strip(), "brand": r.brand.strip(), "product_type": r.product_type,
+             "priority": r.priority, "label": r.label.strip(), "presentations": r.presentations.strip(), "grp": r.grp,
+             "is_libbs": int(r.is_libbs), "active": 1, "sort_order": i}
+        status = lambda k: "Estimado" if ds[k].estimated else "Real"
+        if body.auto_estimate:
+            evs = [{"event_type": k, "date": v.date, "status": status(k), "source": "Manual"}
+                   for k, v in ds.items() if k != "lancamento_min"]
+            item = engine.compute_product(p, evs, body.area, hist)
+            if "lancamento_min" in ds:  # o que foi digitado sempre vale mais que o calculado
+                item["points"] = [pt for pt in item["points"] if pt["type"] != "lancamento_min"]
+                item["points"].append({"type": "lancamento_min", "date": ds["lancamento_min"].date,
+                                       "status": status("lancamento_min"), "origin": "cadastro", "source": "Manual"})
+                item["points"].sort(key=lambda x: x["date"])
+        else:
+            pts = sorted(({"type": k, "date": v.date, "status": status(k), "origin": "cadastro", "source": "Manual"}
+                          for k, v in ds.items()), key=lambda x: x["date"])
+            item = {"product": p, "points": pts, "benchmark": None, "intervals": {}, "indeferido": False}
+        products.append(item)
+    if problems:
+        raise HTTPException(400, " | ".join(problems[:15]))
+    return {"molecule": {"name": body.title.strip(), "area": body.area}, "products": products}
+
+@app.post("/api/manual/preview")
+def manual_preview(body: ManualIn, user=Depends(current_user)):
+    from .pptgen import ordered
+    t = _manual_timeline(body)
+    t["products"] = ordered(t["products"], True)
+    return t
+
+@app.post("/api/manual/ppt")
+def manual_ppt(body: ManualIn, user=Depends(current_user)):
+    from .pptgen import build_ppt
+    t = _manual_timeline(body)
+    buf = build_ppt(t, include_inactive=True, premissas=body.include_premissas)
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", engine.norm(body.title)) or "Manual"
+    audit(user, "export_ppt_manual", "manual", None, f"{body.title} ({len(body.rows)} linhas)")
+    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                             headers={"Content-Disposition": f'attachment; filename="Timeline_{safe}_manual.pptx"'})
 
 @app.get("/api/audit")
 def audit_list(user=Depends(require("admin"))):
