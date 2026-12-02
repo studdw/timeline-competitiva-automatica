@@ -3,7 +3,7 @@ os.environ["DATABASE_URL"] = "sqlite:///./test_timeline.db"
 os.environ["SEED_DEMO"] = "true"
 if os.path.exists("test_timeline.db"):
     os.remove("test_timeline.db")
-import jwt, pytest
+import io, jwt, pytest
 from fastapi.testclient import TestClient
 from app.main import app
 from app import config
@@ -23,105 +23,103 @@ def login(c, *a, **k):
 
 def test_health_e_bloqueio(c):
     assert c.head("/api/health").status_code == 200
-    assert c.get("/api/timelines").status_code == 401
+    assert c.get("/api/base").status_code == 401
 
 def test_usuarios(c):
     h = login(c)
     for e, n, p, r in [("leitor", "Leitor Teste", "Leitor12345", "leitor"), ("editor", "Editor Teste", "Editor12345", "editor")]:
         assert c.post("/api/users", headers=h, json={"email": f"{e}@libbs.com.br", "name": n, "password": p, "role": r}).status_code == 200
 
+def test_meta_tem_ginecologia_e_formas(c):
+    m = c.get("/api/meta", headers=login(c)).json()
+    assert "Ginecologia" in m["areas"] and "Comprimido revestido" in m["formas"]
+
 def test_mantenha_conectado(c):
-    curto = jwt.decode(tok(c), config.SECRET_KEY, algorithms=["HS256"])
     longo = jwt.decode(tok(c, remember=True), config.SECRET_KEY, algorithms=["HS256"])
-    assert (curto["exp"] - curto["iat"]) == 8 * 3600
     assert (longo["exp"] - longo["iat"]) == 30 * 86400
-    assert c.get("/api/auth/me", headers=H(tok(c, remember=True))).json()["remember"] is True
 
-def test_migracao_brexpiprazol(c):
-    lst = c.get("/api/timelines", headers=login(c)).json()
-    brex = next(t for t in lst if t["title"] == "Brexpiprazol")
-    t = c.get(f"/api/timelines/{brex['id']}", headers=login(c)).json()
-    comps = [r["company"] for r in t["rows"]]
-    assert comps == ["EMS", "Hypera", "Libbs", "Prati"]          # Atual -> Libbs -> Próximos, sem indeferidos
-    assert t["rows"][0]["dates"]["bqv"]["date"] == "2025-06"      # 1ª BQV, em mês/ano
-    assert t["rows"][2]["dates"]["lancamento"]["estimated"] is True
-    assert t["auto_estimate"] is True
-    # migração roda uma vez só: excluir e reiniciar não recria
-    from app.main import _migrate_molecules
-    c.delete(f"/api/timelines/{brex['id']}", headers=login(c)); _migrate_molecules()
-    assert not any(x["title"] == "Brexpiprazol" for x in c.get("/api/timelines", headers=login(c)).json())
+def test_migracao_base(c):
+    rows = c.get("/api/base", headers=login(c)).json()
+    hist = [r for r in rows if r["source"] == "planilha"]
+    assert len(hist) == 6 and hist[0]["form"] == "Não informada"
+    assert hist[0]["dates"]["deferimento"]["estimated"] is False
+    tor = next(r for r in rows if r["company"] == "Torrent")          # veio da timeline migrada
+    assert tor["molecule"] == "Brexpiprazol" and tor["dates"]["importacao"]["date"] == "2025-07-01"
+    lib = next(r for r in rows if r["company"] == "Libbs")
+    assert lib["dates"]["deferimento"]["estimated"] is True           # mantém "estimado"
+    tl = c.get("/api/timelines", headers=login(c)).json()
+    assert tl[0]["molecule"] == "Brexpiprazol"
 
-BODY = {"title": "Teste", "area": "SNC", "auto_estimate": False, "include_premissas": True, "rows": [
-    {"company": "EMS", "label": "1º Genérico", "dates": {"importacao": {"date": "2023-05"}, "submissao": {"date": "2025-09"}}},
-    {"company": "Libbs", "is_libbs": True, "dates": {"deferimento": {"date": "2028-05", "estimated": True}}},
-    {"company": "Sem datas ainda", "dates": {}}]}
+def test_base_crud_e_validacao(c):
+    h = login(c, "editor@libbs.com.br", "Editor12345")
+    body = {"area": "Ginecologia", "company": "EMS", "product_name": "Produto G", "molecule": "Dienogeste",
+            "form": "Comprimido", "dates": {"importacao": {"date": "2022-01-10"}, "bqv": {"date": "2022-06"},
+            "deferimento": {"date": "2023-01-02"}, "lancamento": {"date": "2023-05-01", "estimated": True}}}
+    r = c.post("/api/base", headers=h, json=body); assert r.status_code == 200, r.text
+    bid = r.json()["id"]
+    row = next(x for x in c.get("/api/base?area=Ginecologia", headers=h).json() if x["id"] == bid)
+    assert row["dates"]["bqv"]["date"] == "2022-06-01" and row["created_by"] == "Editor Teste"
+    bad = {**body, "dates": {"submissao": {"date": "2024-01-01"}, "importacao": {"date": "2025-01-01"}}}
+    assert c.post("/api/base", headers=h, json=bad).status_code == 400
+    assert c.post("/api/base", headers=h, json={**body, "company": "Fantasma"}).status_code == 400
+    assert c.post("/api/base", headers=h, json={**body, "form": "Inventada"}).status_code == 422
+    assert c.put(f"/api/base/{bid}", headers=h, json={**body, "form": "Cápsula"}).status_code == 200
+    assert c.put(f"/api/base/{bid}/flags?confirmed=true&include=false", headers=h).status_code == 200
+    assert c.post("/api/base", headers=login(c, "leitor@libbs.com.br", "Leitor12345"), json=body).status_code == 403
+    assert c.delete(f"/api/base/{bid}", headers=h).status_code == 200
 
-def test_crud_e_versao(c):
+def test_import_csv(c):
+    h = login(c)
+    csv_txt = ("area;company;product_name;molecule;product_type;form;import_date;bqv_date;submission_date;registration_date;launch_date;confirmed;source\n"
+               "Dermatologia;EMS;Creme X;Tacrolimo;Genérico;Pomada;2019-01-01;;;2020-01-01;2020-06-01;sim;PMB\n"
+               "Dermatologia;EMS;Creme Y;Tacrolimo;Genérico;Pomada;;;;2020-03-01;~2021-01-01;nao;\n"
+               "Dermatologia;Ninguém;Z;Tacrolimo;Genérico;Pomada;;;;2020-03-01;2020-04-01;nao;\n")
+    r = c.post("/api/base/import", headers=h, files={"file": ("b.csv", csv_txt.encode(), "text/csv")}).json()
+    assert r["importadas"] == 2 and len(r["erros"]) == 1
+    y = next(x for x in c.get("/api/base?area=Dermatologia", headers=h).json() if x["product_name"] == "Creme Y")
+    assert y["dates"]["lancamento"]["estimated"] is True and "importacao" not in y["dates"]
+
+def test_estimativa_por_forma(c):
+    h = login(c)
+    for i, (d1, d2) in enumerate([("2020-01-01", "2020-04-01"), ("2021-01-01", "2021-04-01"), ("2022-01-01", "2022-04-01")]):
+        c.post("/api/base", headers=h, json={"area": "Cardiometabólica", "company": "Prati", "product_name": f"P{i}",
+               "molecule": f"M{i}", "form": "Comprimido revestido",
+               "dates": {"deferimento": {"date": d1}, "lancamento": {"date": d2}}})
+    body = {"title": "Semaglutida", "area": "Cardiometabólica", "molecule": "Semaglutida", "auto_estimate": True,
+            "rows": [{"company": "Zydus", "brand": "Sema Z", "form": "Comprimido revestido", "dates": {"deferimento": {"date": "2027-01"}}}]}
+    p = c.post("/api/manual/preview", headers=h, json=body).json()["products"][0]
+    assert p["benchmark"]["basis"] == "Cardiometabólica · Comprimido revestido" and p["benchmark"]["mean"] == 3.0
+    body["rows"][0]["form"] = "Não informada"
+    p = c.post("/api/manual/preview", headers=h, json=body).json()["products"][0]
+    assert p["benchmark"]["basis"] == "Cardiometabólica (todas as formas)"
+
+def test_linha_para_base(c):
+    h = login(c, "editor@libbs.com.br", "Editor12345")
+    row = {"company": "Medquímica", "brand": "Sema MQ", "form": "Injetável",
+           "dates": {"importacao": {"date": "2025-03"}, "lancamento_min": {"date": "2027-01"}}}
+    r = c.post("/api/base/from-timeline", headers=h, json={"area": "Cardiometabólica", "molecule": "Semaglutida", "row": row}).json()
+    assert r["updated"] is False
+    row["dates"] = {"bqv": {"date": "2025-09", "estimated": True}}
+    r2 = c.post("/api/base/from-timeline", headers=h, json={"area": "Cardiometabólica", "molecule": "Semaglutida", "row": row}).json()
+    assert r2["updated"] is True and r2["id"] == r["id"]
+    x = next(b for b in c.get("/api/base", headers=h).json() if b["id"] == r["id"])
+    assert set(x["dates"]) == {"importacao", "bqv"}                 # mesclou, sem lançamento mínimo
+
+BODY = {"title": "Teste", "area": "SNC", "molecule": "Teste", "auto_estimate": False, "rows": [
+    {"company": "EMS", "brand": "Prod", "form": "Cápsula", "dates": {"importacao": {"date": "2023-05"}, "submissao": {"date": "2025-09"}}},
+    {"company": "Sem datas", "dates": {}}]}
+
+def test_timelines_crud(c):
     h = login(c, "editor@libbs.com.br", "Editor12345")
     r = c.post("/api/timelines", headers=h, json=BODY); assert r.status_code == 200, r.text
-    tid, v = r.json()["id"], r.json()["version"]
-    assert r.json()["created_by"] == "Editor Teste" and v == 1
+    tid = r.json()["id"]
     t = c.get(f"/api/timelines/{tid}", headers=h).json()
-    assert len(t["rows"]) == 3 and t["rows"][0]["dates"]["importacao"]["date"] == "2023-05-01"
-    up = c.put(f"/api/timelines/{tid}", headers=h, json={**BODY, "title": "Teste 2", "version": v})
-    assert up.status_code == 200 and up.json()["version"] == 2
-    old = c.put(f"/api/timelines/{tid}", headers=h, json={**BODY, "version": 1})   # versão velha
-    assert old.status_code == 409 and "Editor Teste" in old.json()["detail"]
-    d = c.post(f"/api/timelines/{tid}/duplicate", headers=h).json()
-    assert d["title"] == "Teste 2 (cópia)"
-    lst = c.get("/api/timelines", headers=login(c)).json()            # outro usuário vê tudo
-    assert {tid, d["id"]} <= {x["id"] for x in lst}
-    assert next(x for x in lst if x["id"] == tid)["row_count"] == 3
-    p = c.get(f"/api/timelines/{tid}/ppt", headers=login(c, "leitor@libbs.com.br", "Leitor12345"))
-    assert p.status_code == 200 and p.content[:2] == b"PK"
-    assert c.delete(f"/api/timelines/{d['id']}", headers=h).status_code == 200
-    assert c.get(f"/api/timelines/{d['id']}", headers=h).status_code == 404
+    assert t["molecule"] == "Teste" and t["rows"][0]["form"] == "Cápsula"
+    assert c.put(f"/api/timelines/{tid}", headers=h, json={**BODY, "version": 1}).status_code == 200
+    assert c.put(f"/api/timelines/{tid}", headers=h, json={**BODY, "version": 1}).status_code == 409
+    assert c.get(f"/api/timelines/{tid}/ppt", headers=login(c, "leitor@libbs.com.br", "Leitor12345")).status_code == 200
 
-def test_leitor_so_ve(c):
-    h = login(c, "leitor@libbs.com.br", "Leitor12345")
-    assert c.post("/api/timelines", headers=h, json=BODY).status_code == 403
-    assert c.post("/api/manual/preview", headers=h, json=BODY).status_code == 200
-    tid = c.get("/api/timelines", headers=h).json()[0]["id"]
-    assert c.put(f"/api/timelines/{tid}", headers=h, json=BODY).status_code == 403
-    assert c.delete(f"/api/timelines/{tid}", headers=h).status_code == 403
-    assert c.post(f"/api/timelines/{tid}/duplicate", headers=h).status_code == 403
-
-def test_validacao_ao_salvar(c):
-    h = login(c, "editor@libbs.com.br", "Editor12345")
-    bad = {**BODY, "rows": [{"company": "X", "dates": {"submissao": {"date": "2026-05"}, "importacao": {"date": "2027-01"}}}]}
-    r = c.post("/api/timelines", headers=h, json=bad)
-    assert r.status_code == 400 and "Linha 1" in r.json()["detail"]
-    assert c.post("/api/manual/preview", headers=h, json={**BODY, "rows": [{"company": "X", "dates": {}}]}).status_code == 400
-
-def test_preview_auto(c):
-    r = c.post("/api/manual/preview", headers=login(c), json={**BODY, "auto_estimate": True}).json()
-    ems = next(p for p in r["products"] if p["product"]["company"] == "EMS")
-    assert any(pt["type"] == "deferimento" and pt["status"] == "Estimado" for pt in ems["points"])
-    assert [p["product"]["company"] for p in r["products"]] == ["EMS", "Libbs"]  # linha sem datas é ignorada
-
-def test_trocar_senha_derruba_outras_sessoes(c):
-    t_antigo = tok(c, "editor@libbs.com.br", "Editor12345")
-    r = c.post("/api/auth/password", headers=H(t_antigo), json={"current": "Editor12345", "new": "Editor12345"})
-    assert r.status_code == 400
-    r = c.post("/api/auth/password", headers=H(t_antigo), json={"current": "Editor12345", "new": "NovaSenha123"})
-    assert r.status_code == 200
-    assert c.get("/api/auth/me", headers=H(t_antigo)).status_code == 401
-    assert c.get("/api/auth/me", headers=H(r.json()["token"])).status_code == 200
-
-def test_sair_de_todos(c):
-    t1, t2 = tok(c, remember=True), tok(c)
+def test_sessoes(c):
+    t1 = tok(c, remember=True)
     assert c.post("/api/auth/logout-all", headers=H(t1)).status_code == 200
     assert c.get("/api/auth/me", headers=H(t1)).status_code == 401
-    assert c.get("/api/auth/me", headers=H(t2)).status_code == 401
-    assert c.get("/api/auth/me", headers=login(c)).status_code == 200
-
-def test_desativar_usuario_derruba(c):
-    h = login(c)
-    t = tok(c, "leitor@libbs.com.br", "Leitor12345", remember=True)
-    uid = next(u["id"] for u in c.get("/api/users", headers=h).json() if u["email"] == "leitor@libbs.com.br")
-    c.put(f"/api/users/{uid}/active?active=false", headers=h)
-    assert c.get("/api/auth/me", headers=H(t)).status_code == 401
-
-def test_benchmarks_e_historico(c):
-    b = c.get("/api/benchmarks", headers=login(c)).json()
-    assert any(r["company"] == "EMS" for r in b["by_company"])

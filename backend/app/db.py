@@ -31,10 +31,17 @@ CREATE TABLE IF NOT EXISTS launch_history(
   product_type TEXT NOT NULL, registration_date TEXT NOT NULL, launch_date TEXT NOT NULL,
   confirmed INTEGER NOT NULL DEFAULT 0, include INTEGER NOT NULL DEFAULT 1, source TEXT DEFAULT '',
   notes TEXT DEFAULT '', updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS market_products(
+  id {PK}, area TEXT NOT NULL, company TEXT NOT NULL, product_name TEXT DEFAULT '', molecule TEXT NOT NULL,
+  product_type TEXT NOT NULL DEFAULT 'Genérico', form TEXT NOT NULL DEFAULT 'Não informada',
+  priority TEXT NOT NULL DEFAULT 'Ordinária', dates_json TEXT NOT NULL DEFAULT '{{}}',
+  confirmed INTEGER NOT NULL DEFAULT 0, include INTEGER NOT NULL DEFAULT 1, source TEXT DEFAULT '',
+  notes TEXT DEFAULT '', created_by TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS saved_timelines(
   id {PK}, title TEXT NOT NULL, area TEXT NOT NULL, auto_estimate INTEGER NOT NULL DEFAULT 0,
   include_premissas INTEGER NOT NULL DEFAULT 1, rows_json TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
-  created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);
+  created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
+  molecule TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS app_settings(
   key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit_log(
@@ -43,6 +50,7 @@ CREATE TABLE IF NOT EXISTS audit_log(
 CREATE INDEX IF NOT EXISTS ix_products_molecule ON products(molecule_id);
 CREATE INDEX IF NOT EXISTS ix_events_product ON events(product_id);
 CREATE INDEX IF NOT EXISTS ix_history_area ON launch_history(area);
+CREATE INDEX IF NOT EXISTS ix_market_area ON market_products(area);
 CREATE INDEX IF NOT EXISTS ix_timelines_updated ON saved_timelines(updated_at);
 """
 
@@ -115,3 +123,4 @@ def init():
         for stmt in [s for s in SCHEMA.split(";") if s.strip()]:
             con.execute(stmt)
         _add_column(con, "users", "token_version", "INTEGER NOT NULL DEFAULT 0")
+        _add_column(con, "saved_timelines", "molecule", "TEXT NOT NULL DEFAULT ''")

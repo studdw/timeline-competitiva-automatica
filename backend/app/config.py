@@ -18,7 +18,6 @@ SEED_DEMO = os.getenv("SEED_DEMO", "true").lower() == "true"
 
 DIAS_POR_MES = 30
 MESES_ANALISE_ANVISA = {"Ordinária": 24, "Prioritária": 18}
-MESES_FILA_CMED = 4.3
 MIN_AMOSTRA_EMPRESA = 2
 MIN_AMOSTRA_AREA = 3
 JANELA_HIST_MAX_MESES = 60
@@ -26,11 +25,11 @@ MAX_TIMELINE_ROWS = 30
 
 AREAS = ["Cardiometabólica", "SNC", "Dermatologia", "Ginecologia"]
 TIPOS_PRODUTO = ["Genérico", "Similar", "Clone", "Novo", "Inovador", "Biológico"]
+# Base de comparação das estimativas (deferimento -> lançamento). Pode acrescentar itens no fim da lista.
+FORMAS = ["Não informada", "Comprimido", "Comprimido revestido", "Comprimido de liberação prolongada", "Cápsula",
+          "Solução oral / gotas", "Creme", "Pomada", "Gel", "Loção / espuma", "Injetável", "Adesivo",
+          "Óvulo / creme vaginal", "Anel vaginal", "Outra"]
 PRIORIDADES = ["Ordinária", "Prioritária"]
 GRUPOS = ["Atual", "Próximos"]
-EVENTOS = ["importacao", "bqv", "submissao", "deferimento", "lancamento", "indeferimento"]
-ORDEM_EVENTOS = ["importacao", "bqv", "submissao", "deferimento", "lancamento"]
-STATUS_EVENTO = ["Real", "Estimado"]
-FONTES = ["LogComex", "Plataforma Brasil", "Fila Anvisa", "Consulta Anvisa", "DOU", "CMED",
-          "Cortellis", "PMB/IQVIA", "Interno Libbs", "Outro"]
+ETAPAS = ["importacao", "bqv", "submissao", "deferimento", "lancamento"]
 ROLES = ["admin", "editor", "leitor"]

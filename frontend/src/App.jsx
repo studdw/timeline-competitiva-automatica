@@ -4,7 +4,8 @@ import { SOURCES, sourceUrl } from "./sources.js";
 import { transition } from "./transitions.js";
 
 const EV_LABEL = { importacao: "1ª Importação", bqv: "BQV", submissao: "Submissão", deferimento: "Deferimento",
-  lancamento: "Lançamento", lancamento_min: "Lançamento (mínimo)", indeferimento: "Indeferimento" };
+  lancamento: "Lançamento", lancamento_min: "Lançamento (mínimo)" };
+const ETAPAS = [["importacao", "1ª Importação"], ["bqv", "BQV"], ["submissao", "Submissão"], ["deferimento", "Deferimento"], ["lancamento", "Lançamento"]];
 const ROLE_LABEL = { admin: "Administrador", editor: "Editor", leitor: "Leitor" };
 const fmt = (iso) => (iso ? iso.slice(0, 10).split("-").reverse().join("/") : "-");
 const fmtDT = (iso) => { try { return new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }); } catch { return iso; } };
@@ -12,6 +13,9 @@ const MESES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "O
 const mlabel = (iso) => `${MESES[Number(iso.slice(5, 7)) - 1]}/${iso.slice(2, 4)}`;
 const can = (user, ...roles) => user && roles.includes(user.role);
 const initials = (name = "") => name.split(" ").filter(Boolean).slice(0, 2).map((p) => p[0]).join("").toUpperCase();
+const norm = (s) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+const dayMs = (iso) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10) || 1);
+const num1 = (v) => (v == null || Number.isNaN(v) ? "-" : v.toFixed(1).replace(".", ","));
 
 /* ================= Tema (Claro / Escuro / Automático) ================= */
 const THEME_KEY = "tc_theme";
@@ -23,38 +27,38 @@ function applyTheme(t) {
 }
 applyTheme(getTheme());
 
-/* Alterações não salvas: usado para avisar antes de trocar de aba ou sair */
+/* Alterações não salvas: aviso antes de trocar de aba ou sair */
 const unsaved = { current: false };
 const confirmLeave = () => !unsaved.current || confirm("Há alterações não salvas nesta timeline. Sair mesmo assim e perder as alterações?");
 
 /* ================= Textos de ajuda (edite aqui para mudar as explicações) ================= */
 const H = {
   grupo: "Atual = concorrentes já em andamento (aparecem no topo do slide). Próximos = possíveis entrantes futuros (aparecem no bloco cinza, no fim do slide).",
-  prioridade: "Tipo de análise na Anvisa. Ordinária: o sistema estima o deferimento 24 meses após a submissão. Prioritária: 18 meses. Só é usado com \"Completar automaticamente\" ligado.",
-  tipo: "Categoria regulatória do produto. Usada para escolher a base de comparação quando a empresa tem poucos casos no histórico.",
+  prioridade: "Tipo de análise na Anvisa. Ordinária: o sistema estima o deferimento 24 meses após a submissão. Prioritária: 18 meses.",
+  tipo: "Categoria regulatória (Genérico, Similar, Novo...). Aparece no rótulo do slide quando o rótulo está vazio.",
+  forma: "Forma farmacêutica (comprimido revestido, cápsula, creme...). É a base de comparação para estimar o tempo entre deferimento e lançamento.",
   rotulo: "Texto da etiqueta vertical à esquerda da linha no PPT (ex.: 1º Genérico, Similar priorizado). Se vazio, usa o tipo.",
-  apresentacoes: "Texto que aparece embaixo do nome da empresa no PPT (ex.: 0,5mg, 1mg, 2mg e 3mg).",
-  marca: "Nome comercial. No PPT aparece como MARCA (EMPRESA).",
+  apresentacoes: "Texto que aparece embaixo do nome no PPT (ex.: 0,5mg, 1mg, 2mg e 3mg).",
+  produto: "Nome comercial do produto. No PPT aparece como PRODUTO (EMPRESA).",
   libbs: "Destaca a linha em verde no site e no slide. Linhas Libbs ficam entre o grupo Atual e o grupo Próximos.",
-  fonte: "De onde a data foi tirada. Ajuda quem for conferir depois.",
-  n: "Quantidade de lançamentos usados no cálculo. Quanto maior, mais confiável.",
-  min: "Menor tempo (em meses) entre registro e lançamento: o caso mais rápido.",
-  media: "Tempo médio (em meses) entre registro e lançamento.",
-  mediana: "Valor do meio quando os tempos são colocados em ordem. É menos afetado por casos muito rápidos ou muito lentos.",
-  max: "Maior tempo (em meses) entre registro e lançamento: o caso mais lento.",
-  melhor: "Produto que lançou mais rápido dentro do grupo.",
-  confirmado: "Parte dos casos com data de lançamento conferida (ex.: 1º mês de venda no PMB).",
-  incluir: "Desmarque para deixar o caso fora das médias (ex.: registro muito antigo ou caso fora do padrão).",
-  meses: "(data de lançamento − data de registro) ÷ 30 dias, igual à planilha.",
-  registro: "Data do deferimento/registro publicado pela Anvisa.",
-  comercializacao: "Primeiro mês em que o produto aparece vendendo (ex.: PMB/IQVIA).",
+  molecula: "Usada para sugerir produtos da Base de dados com a mesma molécula e para salvar linhas na base.",
+  fonte: "Opcional. De onde as datas foram tiradas, para quem for conferir depois.",
+  confirmado: "Datas conferidas (ex.: lançamento = 1º mês de venda no PMB).",
+  incluir: "Desmarque para deixar o produto fora das médias (ex.: caso muito antigo ou fora do padrão), sem apagar.",
+  estimado: "Marque se a data é uma previsão. No PPT aparece como círculo vazado. Datas estimadas não entram nos benchmarks (a menos que você ligue essa opção na tabela).",
   apelidos: "Outros nomes da mesma empresa, separados por ponto e vírgula. Quando alguém digita um apelido, o sistema converte para o nome oficial.",
-  autoEstimate: "Se marcado, o sistema completa o que faltar: deferimento (submissão + 24 ou 18 meses) e lançamento mínimo/médio (pela base da aba Histórico). O que você digitar sempre vale mais.",
+  autoEstimate: "Completa só para frente: deferimento (submissão + 24 ou 18 meses) e lançamento mínimo/médio pela Base de dados (mesma área + forma farmacêutica). O que você digitar sempre vale mais.",
   premissas: "Adiciona ao final do PPT um slide com a tabela de premissas de cada linha.",
-  areaTl: "Define qual parte do Histórico é usada quando \"Completar automaticamente\" está ligado.",
+  areaTl: "Define quais produtos da Base são sugeridos e qual parte da base é usada no cálculo automático.",
   mesAno: "Escolha mês e ano. Se o campo aparecer como texto, digite no formato AAAA-MM (ex.: 2026-03).",
-  estimado: "Marque se a data é uma previsão. Ela aparece como círculo vazado no PPT.",
   lanMin: "Opcional. Cenário mais rápido de lançamento; desenha o colchete azul de tempo mínimo no PPT.",
+  n: "Quantidade de produtos que têm as duas datas do intervalo. Quanto maior, mais confiável.",
+  min: "Menor tempo (em meses) no intervalo escolhido: o caso mais rápido.",
+  media: "Tempo médio (em meses) no intervalo escolhido.",
+  mediana: "Valor do meio quando os tempos são colocados em ordem. É menos afetado por casos extremos.",
+  max: "Maior tempo (em meses) no intervalo escolhido: o caso mais lento.",
+  melhor: "Produto mais rápido dentro do grupo.",
+  conf: "Parte dos produtos do grupo marcados como confirmados.",
 };
 
 /* ================= Componentes base ================= */
@@ -78,7 +82,7 @@ function useAsync() {
   const [err, setErr] = useState(""); const [ok, setOk] = useState(""); const [busy, setBusy] = useState(false);
   const run = useCallback(async (fn, okMsg) => {
     setErr(""); setOk(""); setBusy(true);
-    try { const r = await fn(); if (okMsg) setOk(okMsg); return r; }
+    try { const r = await fn(); if (okMsg) setOk(typeof okMsg === "function" ? okMsg(r) : okMsg); return r; }
     catch (e) { setErr(e.message); } finally { setBusy(false); }
   }, []);
   return { err, ok, busy, run, setErr, setOk };
@@ -90,10 +94,11 @@ const Sel = ({ value, onChange, options, ...p }) => (
   </select>);
 const Skeleton = ({ rows = 3 }) => (
   <div className="skeleton" aria-busy="true" aria-label="Carregando"><div className="sk sm" />{Array.from({ length: rows }, (_, i) => <div key={i} className="sk" />)}</div>);
+const allOpt = (label, list) => [{ v: "", l: label }, ...list.map((x) => ({ v: x, l: x }))];
 
 function Logo() {
   const [ok, setOk] = useState(true);
-  return ok ? <img src="/logo-libbs.png" alt="Libbs" className="logo" onError={() => setOk(false)} />
+  return ok ? <img src="/logo-libbs.svg" alt="Libbs" className="logo" onError={() => setOk(false)} />
     : <span className="logo-text" aria-label="Libbs">libbs</span>;
 }
 
@@ -137,32 +142,41 @@ function Login({ onLogin }) {
     </div>);
 }
 
-/* ================= Timelines: dados e prévia ================= */
+/* ================= Timelines: dados ================= */
 const MANUAL_EVENTS = [["importacao", "1ª Importação"], ["bqv", "BQV"], ["submissao", "Submissão"],
   ["deferimento", "Deferimento"], ["lancamento_min", "Lançamento mínimo"], ["lancamento", "Lançamento"]];
 const newKey = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-const newRow = () => ({ key: newKey(), company: "", brand: "", product_type: "Genérico", priority: "Ordinária",
+const newRow = () => ({ key: newKey(), company: "", brand: "", product_type: "Genérico", form: "Não informada", priority: "Ordinária",
   label: "", presentations: "", grp: "Atual", is_libbs: false, dates: {} });
-const blankTimeline = () => ({ title: "", area: "SNC", auto_estimate: true, include_premissas: true, rows: [newRow()] });
+const blankTimeline = () => ({ title: "", area: "SNC", molecule: "", auto_estimate: true, include_premissas: true, rows: [newRow()] });
+const cleanDates = (dates) => Object.fromEntries(Object.entries(dates || {}).filter(([, v]) => v && v.date));
+const rowPayload = ({ key, dates, ...r }) => ({ ...r, company: r.company.trim(), dates: cleanDates(dates) });
 
 function toPayload(f) {
-  return { title: f.title.trim(), area: f.area, auto_estimate: f.auto_estimate, include_premissas: f.include_premissas,
-    rows: f.rows.filter((r) => r.company.trim()).map(({ key, dates, ...r }) => ({ ...r, company: r.company.trim(),
-      dates: Object.fromEntries(Object.entries(dates).filter(([, v]) => v.date)) })) };
+  return { title: f.title.trim(), area: f.area, molecule: (f.molecule || "").trim(), auto_estimate: f.auto_estimate,
+    include_premissas: f.include_premissas, rows: f.rows.filter((r) => r.company.trim()).map(rowPayload) };
 }
 function fromServer(t) {
   const rows = (t.rows || []).map((r) => ({ ...newRow(), ...r, key: newKey(),
     dates: Object.fromEntries(Object.entries(r.dates || {}).map(([k, v]) => [k, { date: (v.date || "").slice(0, 7), estimated: !!v.estimated }])) }));
-  return { title: t.title, area: t.area, auto_estimate: !!t.auto_estimate, include_premissas: !!t.include_premissas,
-    rows: rows.length ? rows : [newRow()] };
+  return { title: t.title, area: t.area, molecule: t.molecule || "", auto_estimate: !!t.auto_estimate,
+    include_premissas: !!t.include_premissas, rows: rows.length ? rows : [newRow()] };
 }
+/* Produto da Base de dados -> linha da timeline */
+function baseToRow(b, keep = {}) {
+  const dates = {};
+  ETAPAS.forEach(([k]) => { const v = b.dates?.[k]; if (v?.date) dates[k] = { date: v.date.slice(0, 7), estimated: !!v.estimated }; });
+  return { ...newRow(), ...keep, company: b.company, brand: b.product_name || "", product_type: b.product_type,
+    form: b.form || "Não informada", priority: b.priority || "Ordinária", dates };
+}
+const sameProduct = (r, b) => norm(r.company) === norm(b.company) && norm(r.brand) === norm(b.product_name);
 
 function Preview({ data }) {
   const pts = data.products.flatMap((p) => p.points.map((x) => x.date));
   if (!pts.length) return null;
   const y0 = Number(pts.reduce((a, b) => (a < b ? a : b)).slice(0, 4)); const y1 = Number(pts.reduce((a, b) => (a > b ? a : b)).slice(0, 4));
   const start = Date.UTC(y0, 0, 1); const span = Date.UTC(y1 + 1, 0, 1) - start;
-  const X = (iso) => ((Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) - start) / span) * 100;
+  const X = (iso) => ((dayMs(iso) - start) / span) * 100;
   const years = Array.from({ length: y1 - y0 + 1 }, (_, i) => y0 + i);
   let shownNext = false;
   return (
@@ -200,24 +214,68 @@ function Preview({ data }) {
     </div>);
 }
 
-function RowEditor({ r, i, total, meta, update, move, dup, remove }) {
+/* Lista de produtos da Base para preencher uma linha */
+function BasePicker({ base, molecule, form, onPick, onClose }) {
+  const [q, setQ] = useState("");
+  const list = useMemo(() => {
+    const m = norm(molecule);
+    return base
+      .filter((b) => !q || norm(`${b.company} ${b.product_name} ${b.molecule} ${b.form}`).includes(norm(q)))
+      .map((b) => ({ b, score: (m && norm(b.molecule) === m ? 2 : 0) + (form && form !== "Não informada" && b.form === form ? 1 : 0) }))
+      .sort((x, y) => y.score - x.score || x.b.molecule.localeCompare(y.b.molecule) || x.b.company.localeCompare(y.b.company))
+      .slice(0, 40);
+  }, [base, q, molecule, form]);
+  return (
+    <div className="picker" role="dialog" aria-label="Escolher produto da base">
+      <div className="picker-head">
+        <input type="search" autoFocus placeholder="Buscar empresa, produto, molécula ou forma" value={q} onChange={(e) => setQ(e.target.value)} />
+        <button type="button" className="ghost" onClick={onClose}>Fechar</button>
+      </div>
+      {!list.length ? <p className="muted small">Nenhum produto desta área na Base de dados. Cadastre na aba Base de dados.</p> : (
+        <ul className="picker-list">{list.map(({ b, score }) => {
+          const n = ETAPAS.filter(([k]) => b.dates?.[k]?.date).length;
+          return (
+            <li key={b.id}><button type="button" onClick={() => onPick(b)}>
+              <span><b>{b.company}</b>{b.product_name ? ` · ${b.product_name}` : ""}</span>
+              <span className="small muted">{b.molecule} · {b.form} · {n} {n === 1 ? "data" : "datas"}</span>
+              {score >= 2 && <span className="pill green">mesma molécula</span>}
+            </button></li>);
+        })}</ul>)}
+    </div>);
+}
+
+function RowEditor({ r, i, total, meta, update, move, dup, remove, isNew, editor, base, molecule, onSaveBase }) {
+  const ref = useRef(null); const companyRef = useRef(null);
+  const [picking, setPicking] = useState(false);
+  useEffect(() => {
+    if (!isNew || !ref.current) return;
+    ref.current.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    const t = setTimeout(() => companyRef.current?.focus({ preventScroll: true }), 350);
+    return () => clearTimeout(t);
+  }, [isNew]);
   const set = (k) => (v) => update({ ...r, [k]: v });
   const setDate = (k, patch) => update({ ...r, dates: { ...r.dates, [k]: { date: "", estimated: false, ...r.dates[k], ...patch } } });
+  const pick = (b) => { update(baseToRow(b, { key: r.key, label: r.label, grp: r.grp, is_libbs: r.is_libbs, presentations: r.presentations })); setPicking(false); };
   return (
-    <div className={`card mrow ${r.is_libbs ? "libbs" : ""}`}>
+    <div ref={ref} className={`card mrow ${r.is_libbs ? "libbs" : ""} ${isNew ? "row-new" : ""}`}>
       <div className="mrow-head"><b>Linha {i + 1}{r.company ? ` · ${r.company}` : ""}</b>
-        <div className="actions">
+        {editor && <div className="actions">
+          <button type="button" className="ghost" onClick={() => setPicking((p) => !p)} aria-expanded={picking}>⤓ Preencher da base</button>
+          <button type="button" className="ghost" disabled={!r.company.trim()} onClick={() => onSaveBase(r)} title="Salva as datas desta linha na Base de dados">Salvar na base</button>
           <button type="button" className="ghost icon" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Mover para cima" title="Mover para cima">↑</button>
           <button type="button" className="ghost icon" disabled={i === total - 1} onClick={() => move(i, 1)} aria-label="Mover para baixo" title="Mover para baixo">↓</button>
           <button type="button" className="ghost" onClick={() => dup(i)}>Duplicar</button>
           <button type="button" className="ghost danger" disabled={total === 1} onClick={() => remove(i)}>Remover</button>
-        </div></div>
+        </div>}
+      </div>
+      {picking && <BasePicker base={base} molecule={molecule} form={r.form} onPick={pick} onClose={() => setPicking(false)} />}
       <div className="grid-form">
-        <L t="Empresa *" hint="Digite ou escolha da lista."><input list="tc-companies" value={r.company} maxLength={80} onChange={(e) => set("company")(e.target.value)} placeholder="ex.: EMS" /></L>
-        <L t="Marca" tip={H.marca}><input value={r.brand} maxLength={80} onChange={(e) => set("brand")(e.target.value)} /></L>
+        <L t="Empresa *" hint="Digite ou escolha da lista."><input ref={companyRef} list="tc-companies" value={r.company} maxLength={80} onChange={(e) => set("company")(e.target.value)} placeholder="ex.: EMS" /></L>
+        <L t="Produto" tip={H.produto}><input value={r.brand} maxLength={80} onChange={(e) => set("brand")(e.target.value)} placeholder="ex.: Rexulti" /></L>
+        <L t="Forma farmacêutica" tip={H.forma}><Sel value={r.form} onChange={set("form")} options={meta.formas} /></L>
+        <L t="Tipo" tip={H.tipo}><Sel value={r.product_type} onChange={set("product_type")} options={meta.tipos} /></L>
         <L t="Rótulo lateral" tip={H.rotulo}><input value={r.label} maxLength={40} onChange={(e) => set("label")(e.target.value)} placeholder="ex.: 1º Genérico" /></L>
         <L t="Apresentações" tip={H.apresentacoes}><input value={r.presentations} maxLength={160} onChange={(e) => set("presentations")(e.target.value)} placeholder="ex.: 0,5mg e 1mg" /></L>
-        <L t="Tipo" tip={H.tipo}><Sel value={r.product_type} onChange={set("product_type")} options={meta.tipos} /></L>
         <L t="Prioridade Anvisa" tip={H.prioridade}><Sel value={r.priority} onChange={set("priority")} options={meta.prioridades} /></L>
         <L t="Grupo" tip={H.grupo}><Sel value={r.grp} onChange={set("grp")} options={meta.grupos} /></L>
         <div className="field field-check"><span className="lbl">Destaque</span><Check checked={r.is_libbs} onChange={set("is_libbs")} tip={H.libbs}>Linha da Libbs</Check></div>
@@ -250,6 +308,7 @@ function TimelineEditor({ initialId, meta, companies, user, onBack }) {
   const [info, setInfo] = useState(null);
   const [snap, setSnap] = useState(isNew ? JSON.stringify(toPayload(blankTimeline())) : "");
   const [preview, setPreview] = useState(null); const [pErr, setPErr] = useState(""); const [loading, setLoading] = useState(false);
+  const [flash, setFlash] = useState(null); const [base, setBase] = useState([]); const [baseTick, setBaseTick] = useState(0);
   const a = useAsync(); const load = useAsync();
 
   useEffect(() => {
@@ -260,6 +319,16 @@ function TimelineEditor({ initialId, meta, companies, user, onBack }) {
       setF(form); setInfo(t); setSnap(JSON.stringify(toPayload(form)));
     });
   }, [initialId]);
+
+  const area = f?.area;
+  useEffect(() => {  // produtos da Base na mesma área (sugestões)
+    if (!area) return;
+    let alive = true;
+    api(`/api/base?area=${encodeURIComponent(area)}`).then((r) => alive && setBase(r)).catch(() => alive && setBase([]));
+    return () => { alive = false; };
+  }, [area, baseTick]);
+
+  useEffect(() => { if (!flash) return; const t = setTimeout(() => setFlash(null), 2600); return () => clearTimeout(t); }, [flash]);
 
   const payload = useMemo(() => (f ? toPayload(f) : null), [f]);
   const dirty = !!payload && editor && JSON.stringify(payload) !== snap;
@@ -310,11 +379,29 @@ function TimelineEditor({ initialId, meta, companies, user, onBack }) {
   if (!f) return <div className="page"><button className="back" onClick={onBack}>← Todas as timelines</button><Msg err={load.err} />{!load.err && <Skeleton rows={4} />}</div>;
 
   const rows = f.rows;
-  const setRows = (rs) => setF({ ...f, rows: rs });
-  const update = (i) => (r) => setRows(rows.map((x, j) => (j === i ? r : x)));
-  const move = (i, d) => { const rs = [...rows]; [rs[i], rs[i + d]] = [rs[i + d], rs[i]]; setRows(rs); };
-  const dup = (i) => { const rs = [...rows]; rs.splice(i + 1, 0, { ...rows[i], key: newKey(), dates: JSON.parse(JSON.stringify(rows[i].dates)) }); setRows(rs); };
-  const remove = (i) => setRows(rows.filter((_, j) => j !== i));
+  const setRows = (rs) => setF((cur) => ({ ...cur, rows: typeof rs === "function" ? rs(cur.rows) : rs }));
+  const update = (i) => (r) => setRows((rs) => rs.map((x, j) => (j === i ? r : x)));
+  const move = (i, d) => setRows((rs) => { const c = [...rs]; [c[i], c[i + d]] = [c[i + d], c[i]]; return c; });
+  const dup = (i) => { const k = newKey(); setRows((rs) => { const c = [...rs]; c.splice(i + 1, 0, { ...rs[i], key: k, dates: JSON.parse(JSON.stringify(rs[i].dates)) }); return c; }); setFlash(k); };
+  const remove = (i) => setRows((rs) => rs.filter((_, j) => j !== i));
+  const addRow = () => { const r = newRow(); setRows((rs) => [...rs, r]); setFlash(r.key); };
+
+  // Sugestão: produtos da Base com a mesma molécula que ainda não estão na timeline
+  const mol = norm(f.molecule);
+  const suggestions = mol ? base.filter((b) => norm(b.molecule) === mol && !rows.some((r) => sameProduct(r, b))) : [];
+  const addSuggestions = () => {
+    const nr = suggestions.map((b) => baseToRow(b));
+    setRows((rs) => [...rs.filter((r) => r.company.trim() || Object.keys(cleanDates(r.dates)).length), ...nr]);
+    if (nr.length) setFlash(nr[0].key);
+  };
+  const saveRowToBase = (r) => {
+    if ((f.molecule || "").trim().length < 2) { a.setErr("Preencha o campo \"Molécula\" no topo da timeline para salvar a linha na Base de dados."); return; }
+    a.run(async () => {
+      const res = await api("/api/base/from-timeline", { method: "POST", body: { area: f.area, molecule: f.molecule.trim(), row: rowPayload(r) } });
+      setBaseTick((t) => t + 1);
+      return res;
+    }, (res) => (res.updated ? `${r.company}: datas atualizadas na Base de dados.` : `${r.company}: salvo na Base de dados.`));
+  };
   const status = !editor ? null : !id ? ["new", "Nova · ainda não salva"] : dirty ? ["dirty", "● Alterações não salvas"] : ["saved", "✓ Salvo"];
 
   return (
@@ -335,27 +422,36 @@ function TimelineEditor({ initialId, meta, companies, user, onBack }) {
       <Msg err={a.err} ok={a.ok} />
 
       <Legend title="Como preencher e regras do slide" items={[
-        ["Linhas", "Cada linha vira uma faixa do slide. Preencha uma linha para cada empresa/produto. Linhas sem empresa são ignoradas; linhas sem datas são salvas, mas não aparecem no PPT."],
+        ["Linhas", "Cada linha vira uma faixa do slide. Linhas sem empresa são ignoradas; linhas sem datas são salvas, mas não aparecem no PPT."],
+        ["Preencher da base", "Em cada linha, escolha um produto já pesquisado na Base de dados (mesma área) e a linha é preenchida com empresa, produto, forma e datas."],
+        ["Salvar na base", "Grava as datas da linha na Base de dados (usa a Molécula do topo). Se o produto já existir, só atualiza as datas."],
         ["Ordem das linhas", "No slide: primeiro o grupo Atual, depois as linhas da Libbs, depois o grupo Próximos. Dentro de cada grupo vale a ordem desta página (use ↑ ↓)."],
-        ["Ordem das datas", "1ª importação ≤ submissão ≤ deferimento ≤ lançamento mínimo ≤ lançamento. A BQV fica entre a importação e o deferimento. Se algo estiver fora de ordem, a prévia mostra qual linha corrigir e o sistema não deixa salvar."],
+        ["Ordem das datas", "1ª importação ≤ submissão ≤ deferimento ≤ lançamento mínimo ≤ lançamento. A BQV fica entre a importação e o deferimento."],
         ["Completar automaticamente", H.autoEstimate],
         ["Colchetes do slide", "Cinza: 1ª importação até submissão. Azul: deferimento até lançamento mínimo. Roxo: deferimento até lançamento."],
-        ["Círculo vazado", H.estimado], ["Salvar", "Grava para toda a equipe. Atalho: Ctrl+S. Se outra pessoa salvar a mesma timeline antes de você, o sistema avisa em vez de sobrescrever."],
+        ["Salvar", "Grava para toda a equipe. Atalho: Ctrl+S. Se outra pessoa salvar antes de você, o sistema avisa em vez de sobrescrever."],
         ["Limite", `Até ${meta.max_rows || 30} linhas; o PPT quebra em vários slides a cada 7 linhas.`]]} />
 
       <fieldset disabled={!editor} className="plain">
         <div className="card grid-form">
-          <L t="Título *" hint="Vira o título do slide. Ex.: Brexpiprazol — cenário otimista" className="span-2"><input value={f.title} maxLength={80} onChange={(e) => setF({ ...f, title: e.target.value })} /></L>
+          <L t="Título *" hint="Vira o título do slide. Ex.: Semaglutida — cenário otimista" className="span-2"><input value={f.title} maxLength={80} onChange={(e) => setF({ ...f, title: e.target.value })} /></L>
+          <L t="Molécula" tip={H.molecula}><input value={f.molecule} maxLength={120} placeholder="ex.: Semaglutida" onChange={(e) => setF({ ...f, molecule: e.target.value })} /></L>
           <L t="Área" tip={H.areaTl}><Sel value={f.area} onChange={(v) => setF({ ...f, area: v })} options={meta.areas} /></L>
           <div className="field field-check"><span className="lbl">Opções</span>
             <Check checked={f.auto_estimate} onChange={(v) => setF({ ...f, auto_estimate: v })} tip={H.autoEstimate}>Completar automaticamente</Check>
             <Check checked={f.include_premissas} onChange={(v) => setF({ ...f, include_premissas: v })} tip={H.premissas}>Slide de premissas</Check>
           </div>
         </div>
+        {editor && suggestions.length > 0 && (
+          <div className="suggest" role="status">
+            <div><b>Encontramos {suggestions.length} {suggestions.length === 1 ? "produto" : "produtos"} de {f.molecule.trim()} na Base de dados ({f.area}).</b>
+              <p className="small">{suggestions.slice(0, 6).map((b) => `${b.company}${b.product_name ? ` (${b.product_name})` : ""}`).join(", ")}{suggestions.length > 6 ? "…" : ""}</p></div>
+            <button type="button" onClick={addSuggestions}>Adicionar {suggestions.length === 1 ? "como linha" : "todos como linhas"}</button>
+          </div>)}
         <datalist id="tc-companies">{companies.map((c) => <option key={c.id} value={c.name} />)}</datalist>
-        {rows.map((r, i) => <RowEditor key={r.key} r={r} i={i} total={rows.length} meta={meta}
-          update={update(i)} move={move} dup={dup} remove={remove} />)}
-        <button type="button" className="ghost" disabled={rows.length >= (meta.max_rows || 30)} onClick={() => setRows([...rows, newRow()])}>+ Adicionar linha</button>
+        {rows.map((r, i) => <RowEditor key={r.key} r={r} i={i} total={rows.length} meta={meta} isNew={r.key === flash} editor={editor}
+          base={base} molecule={f.molecule} onSaveBase={saveRowToBase} update={update(i)} move={move} dup={dup} remove={remove} />)}
+        {editor && <button type="button" className="ghost add-row" disabled={rows.length >= (meta.max_rows || 30)} onClick={addRow}>+ Adicionar linha</button>}
       </fieldset>
 
       <div className="card">
@@ -374,9 +470,8 @@ function TimelineList({ user, meta, onOpen }) {
   const a = useAsync(); const editor = can(user, "admin", "editor");
   const load = useCallback(() => api("/api/timelines", { fresh: true }).then(setList), []);
   useEffect(() => { a.run(load); }, [load]);
-  const norm = (s) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const shown = (list || []).filter((t) => (!area || t.area === area) &&
-    (!q || norm(`${t.title} ${t.companies.join(" ")} ${t.updated_by}`).includes(norm(q))));
+    (!q || norm(`${t.title} ${t.molecule || ""} ${t.companies.join(" ")} ${t.updated_by}`).includes(norm(q))));
   const dup = (t) => a.run(async () => { await api(`/api/timelines/${t.id}/duplicate`, { method: "POST" }); await load(); }, `"${t.title}" duplicada.`);
   const del = (t) => confirm(`Excluir a timeline "${t.title}" para toda a equipe? Essa ação não pode ser desfeita.`)
     && a.run(async () => { await api(`/api/timelines/${t.id}`, { method: "DELETE" }); await load(); }, "Timeline excluída.");
@@ -387,15 +482,15 @@ function TimelineList({ user, meta, onOpen }) {
         {editor && <button type="button" onClick={() => onOpen("new")}>+ Nova timeline</button>}</div>
       <Intro title="O que é esta página" steps={[
         "Clique em + Nova timeline (ou abra uma existente).",
-        "Dê um título e preencha uma linha para cada empresa, com mês/ano das etapas que tiver.",
-        "Confira a prévia, clique em Salvar e gere o PowerPoint quando quiser."]}>
+        "Preencha título, molécula e área. Se a Base de dados tiver produtos dessa molécula, o sistema sugere adicioná-los.",
+        "Complete as linhas (ou use ⤓ Preencher da base em cada uma), confira a prévia e clique em Salvar."]}>
         Todas as timelines da equipe ficam aqui, salvas no sistema. Qualquer pessoa vê e gera o PowerPoint; editores podem criar,
         alterar, duplicar (ótimo para montar cenários diferentes) e excluir.
       </Intro>
       <Msg err={a.err} ok={a.ok} />
       <div className="filters">
-        <L t="Buscar" className="grow"><input type="search" placeholder="Título, empresa ou quem editou" value={q} onChange={(e) => setQ(e.target.value)} /></L>
-        <L t="Área"><Sel value={area} onChange={setArea} options={[{ v: "", l: "Todas as áreas" }, ...meta.areas.map((x) => ({ v: x, l: x }))]} /></L>
+        <L t="Buscar" className="grow"><input type="search" placeholder="Título, molécula, empresa ou quem editou" value={q} onChange={(e) => setQ(e.target.value)} /></L>
+        <L t="Área"><Sel value={area} onChange={setArea} options={allOpt("Todas as áreas", meta.areas)} /></L>
       </div>
       {!list ? <Skeleton rows={2} /> : !shown.length ? (
         <div className="empty">{list.length ? "Nenhuma timeline encontrada com esse filtro." : "Ainda não há timelines salvas."}
@@ -408,9 +503,9 @@ function TimelineList({ user, meta, onOpen }) {
               <b>{t.title}</b>
               <span className="small muted">{t.row_count} {t.row_count === 1 ? "linha" : "linhas"}{t.companies.length ? ` · ${t.companies.slice(0, 4).join(", ")}${t.companies.length > 4 ? "…" : ""}` : ""}</span>
               <span className="small muted">Editada por {t.updated_by} · {fmtDT(t.updated_at)}</span>
+              <span className="arrow" aria-hidden="true">Abrir →</span>
             </button>
             <div className="tl-actions">
-              <button type="button" className="link" onClick={() => onOpen(t.id)}>{editor ? "Abrir / editar" : "Abrir"}</button>
               <button type="button" className="link" onClick={() => ppt(t)}>PPT</button>
               {editor && <button type="button" className="link" onClick={() => dup(t)}>Duplicar</button>}
               {editor && <button type="button" className="link danger" onClick={() => del(t)}>Excluir</button>}
@@ -425,80 +520,263 @@ function Timelines(props) {
   return <TimelineList {...props} onOpen={(id) => transition(() => setOpen(id), "forward")} />;
 }
 
-/* ================= Benchmarks ================= */
-function Benchmarks() {
-  const [b, setB] = useState(null); const a = useAsync();
-  useEffect(() => { a.run(() => api("/api/benchmarks").then(setB)); }, []);
-  if (!b) return <div className="page"><Msg err={a.err} /><Skeleton rows={3} /></div>;
-  const T = ({ rows, first }) => (
-    <table><thead><tr><th>Área</th>{first && <th>{first[0]}</th>}<th>n <Tip text={H.n} /></th><th>Mínimo (m) <Tip text={H.min} /></th>
-      <th>Média (m) <Tip text={H.media} /></th><th>Mediana (m) <Tip text={H.mediana} /></th><th>Máximo (m) <Tip text={H.max} /></th>
-      <th>Melhor lançamento <Tip text={H.melhor} /></th><th>% confirmado <Tip text={H.confirmado} /></th></tr></thead>
-      <tbody>{rows.map((r, i) => <tr key={i}><td>{r.area}</td>{first && <td>{r[first[1]]}</td>}<td>{r.n}</td><td className="min">{r.min}</td><td className="mean">{r.mean}</td><td>{r.median}</td><td>{r.max}</td><td>{r.best}</td><td>{Math.round(r.confirmed_share * 100)}%</td></tr>)}</tbody></table>);
+/* ================= Benchmarks: tabela dinâmica ================= */
+const DIMS = { area: "Área", form: "Forma farmacêutica", product_type: "Tipo", company: "Empresa", molecule: "Molécula", year: "Ano da etapa inicial" };
+const COLS = [["n", "n", H.n], ["min", "Mínimo (m)", H.min], ["mean", "Média (m)", H.media], ["median", "Mediana (m)", H.mediana],
+  ["max", "Máximo (m)", H.max], ["best", "Melhor caso", H.melhor], ["conf", "% confirmado", H.conf]];
+const PIVOT_KEY = "tc_pivot_v1";
+const PIVOT_DEFAULT = { dims: ["area", "form"], from: "deferimento", to: "lancamento", cols: COLS.map((c) => c[0]),
+  f: { area: "", form: "", product_type: "", company: "" }, yFrom: "", yTo: "", onlyConf: false, useEst: false, sort: { k: "_dim", dir: 1 } };
+const loadPivot = () => { try { return { ...PIVOT_DEFAULT, ...JSON.parse(localStorage.getItem(PIVOT_KEY) || "{}") }; } catch { return PIVOT_DEFAULT; } };
+
+function statsOf(items) {
+  const v = items.map((x) => x.m).sort((a, b) => a - b);
+  const n = v.length; const mid = Math.floor(n / 2);
+  const best = items.reduce((a, b) => (b.m < a.m ? b : a), items[0]);
+  return { n, min: v[0], max: v[n - 1], mean: v.reduce((s, x) => s + x, 0) / n,
+    median: n % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2,
+    best: `${best.r.product_name || best.r.molecule} (${best.r.company})`,
+    conf: items.filter((x) => x.r.confirmed).length / n };
+}
+
+function Benchmarks({ meta }) {
+  const [rows, setRows] = useState(null); const [cfg, setCfg] = useState(loadPivot); const a = useAsync();
+  useEffect(() => { a.run(() => api("/api/base").then(setRows)); }, []);
+  useEffect(() => { try { localStorage.setItem(PIVOT_KEY, JSON.stringify(cfg)); } catch { /* ignore */ } }, [cfg]);
+  const set = (patch) => setCfg((c) => ({ ...c, ...patch }));
+  const setF = (k, v) => setCfg((c) => ({ ...c, f: { ...c.f, [k]: v } }));
+  const toggle = (list, k) => (list.includes(k) ? list.filter((x) => x !== k) : [...list, k]);
+  const order = ETAPAS.map((e) => e[0]);
+  const badRange = order.indexOf(cfg.from) >= order.indexOf(cfg.to);
+  const maxM = meta.janela_max || 60;
+
+  const result = useMemo(() => {
+    if (!rows || badRange) return null;
+    const yF = parseInt(cfg.yFrom, 10); const yT = parseInt(cfg.yTo, 10);
+    let semDatas = 0, fora = 0;
+    const items = [];
+    for (const r of rows) {
+      if (!r.include) continue;
+      if (Object.entries(cfg.f).some(([k, v]) => v && r[k] !== v)) continue;
+      if (cfg.onlyConf && !r.confirmed) continue;
+      const a1 = r.dates?.[cfg.from]; const b1 = r.dates?.[cfg.to];
+      if (!a1?.date || !b1?.date || (!cfg.useEst && (a1.estimated || b1.estimated))) { semDatas++; continue; }
+      const year = +a1.date.slice(0, 4);
+      if ((yF && year < yF) || (yT && year > yT)) continue;
+      const m = (dayMs(b1.date) - dayMs(a1.date)) / 86400000 / 30;
+      if (m < 0 || m > maxM) { fora++; continue; }
+      items.push({ r: { ...r, year: String(year) }, m });
+    }
+    const groups = new Map();
+    for (const it of items) {
+      const key = cfg.dims.map((d) => it.r[d] || "—").join("\u0001");
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(it);
+    }
+    let out = [...groups.entries()].map(([k, its]) => ({ dims: k.split("\u0001"), ...statsOf(its) }));
+    const { k, dir } = cfg.sort;
+    out.sort((x, y) => {
+      if (k === "_dim" || !(k in x)) return x.dims.join(" ").localeCompare(y.dims.join(" "), "pt-BR") * dir;
+      return (typeof x[k] === "string" ? x[k].localeCompare(y[k], "pt-BR") : x[k] - y[k]) * dir;
+    });
+    return { out, total: items.length ? statsOf(items) : null, semDatas, fora };
+  }, [rows, cfg, badRange, maxM]);
+
+  const distinct = (k) => [...new Set((rows || []).map((r) => r[k]).filter(Boolean))].sort((x, y) => x.localeCompare(y, "pt-BR"));
+  const cols = COLS.filter(([k]) => cfg.cols.includes(k));
+  const cell = (row, k) => (k === "n" ? row.n : k === "best" ? row.best : k === "conf" ? `${Math.round(row.conf * 100)}%` : num1(row[k]));
+  const sortBy = (k) => set({ sort: { k, dir: cfg.sort.k === k ? -cfg.sort.dir : 1 } });
+  const arrow = (k) => (cfg.sort.k === k ? (cfg.sort.dir === 1 ? " ▲" : " ▼") : "");
+  const exportCsv = () => {
+    if (!result) return;
+    const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
+    const head = [...cfg.dims.map((d) => DIMS[d]), ...cols.map((c) => c[1])];
+    const lines = result.out.map((r) => [...r.dims, ...cols.map(([k]) => cell(r, k))]);
+    if (result.total) lines.push([...cfg.dims.map((_, i) => (i === 0 ? "Total" : "")), ...cols.map(([k]) => cell(result.total, k))]);
+    const title = `Intervalo: ${EV_LABEL[cfg.from]} -> ${EV_LABEL[cfg.to]} (meses)`;
+    const csv = "\ufeff" + [[title], head, ...lines].map((l) => l.map(esc).join(";")).join("\r\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const el = document.createElement("a"); el.href = url; el.download = `benchmarks_${cfg.from}_${cfg.to}.csv`; el.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   return (
-    <div className="page"><h2>Benchmarks de lançamento</h2>
-      <Intro title="O que é esta página" steps={[
-        "Histórico da própria empresa na mesma área (2 ou mais casos).",
-        "Histórico da empresa em todas as áreas (2 ou mais casos).",
-        "Histórico da área com o mesmo tipo de produto (3 ou mais casos).",
-        "Histórico da área, todos os tipos (3 ou mais casos).",
-        "Base geral (todos os casos)."]}>
-        Mostra quanto tempo, em meses, as empresas costumam levar entre o registro (deferimento) e o lançamento. É calculado sozinho a partir
-        da aba Histórico e usado pelo "Completar automaticamente" das timelines. Para cada linha, o sistema usa a primeira base disponível nesta ordem:
+    <div className="page">
+      <div className="title-row"><h2>Benchmarks</h2>
+        <div className="actions">
+          <button type="button" className="ghost" onClick={() => setCfg(PIVOT_DEFAULT)}>Restaurar padrão</button>
+          <button type="button" disabled={!result?.out.length} onClick={exportCsv}>⬇ Exportar para Excel</button>
+        </div></div>
+      <Intro title="O que é esta página">
+        Uma tabela dinâmica feita a partir da Base de dados. Escolha o intervalo entre duas etapas (ex.: deferimento → lançamento),
+        como agrupar as linhas (área, forma farmacêutica, empresa...), quais colunas mostrar e os filtros. A configuração fica salva neste navegador.
+        O padrão é Área × Forma farmacêutica, que é a mesma base usada pelo "Completar automaticamente" das timelines.
       </Intro>
       <Legend items={[["n", H.n], ["Mínimo", H.min], ["Média", H.media], ["Mediana", H.mediana], ["Máximo", H.max],
-        ["Melhor lançamento", H.melhor], ["% confirmado", H.confirmado], ["(m)", "Meses. Calculado como dias ÷ 30, igual à planilha."]]} />
-      {b.areas_sem_dados.length > 0 && <div className="msg warn">Sem histórico para: <b>{b.areas_sem_dados.join(", ")}</b>. Até preencher, o sistema usa a base da empresa ou a base geral.</div>}
-      <div className="card"><h3>Por área</h3><p className="small muted">Todos os lançamentos de cada área juntos.</p><T rows={b.by_area} /></div>
-      <div className="card"><h3>Por área e tipo de produto</h3><p className="small muted">Compara genéricos, similares, novos etc. dentro de cada área.</p><T rows={b.by_area_type} first={["Tipo", "product_type"]} /></div>
-      <div className="card"><h3>Por empresa</h3><p className="small muted">Ritmo de cada concorrente: quem lança mais rápido depois do registro.</p><T rows={b.by_company} first={["Empresa", "company"]} /></div>
+        ["Melhor caso", H.melhor], ["% confirmado", H.conf], ["(m)", "Meses: diferença em dias ÷ 30, igual à planilha."],
+        ["Quem entra", `Só produtos marcados "Incluir no cálculo", com as duas datas do intervalo preenchidas e tempo entre 0 e ${maxM} meses. Datas estimadas ficam de fora, a não ser que você marque a opção.`]]} />
+      <Msg err={a.err} />
+
+      <div className="card pivot-cfg">
+        <div className="pv-block"><span className="pv-title">Intervalo</span>
+          <div className="pv-range">
+            <L t="De"><Sel value={cfg.from} onChange={(v) => set({ from: v })} options={ETAPAS.map(([v, l]) => ({ v, l }))} /></L>
+            <span className="pv-arrow" aria-hidden="true">→</span>
+            <L t="Até"><Sel value={cfg.to} onChange={(v) => set({ to: v })} options={ETAPAS.map(([v, l]) => ({ v, l }))} /></L>
+          </div>
+          {badRange && <small className="hint err-tx">A etapa "Até" precisa vir depois da etapa "De".</small>}
+        </div>
+        <div className="pv-block"><span className="pv-title">Linhas da tabela <small className="muted">(na ordem em que você clicar)</small></span>
+          <div className="chips">{Object.entries(DIMS).map(([k, l]) => {
+            const pos = cfg.dims.indexOf(k);
+            return <button key={k} type="button" className={`chip ${pos >= 0 ? "on" : ""}`} aria-pressed={pos >= 0} onClick={() => set({ dims: toggle(cfg.dims, k) })}>{pos >= 0 && <i>{pos + 1}</i>}{l}</button>;
+          })}</div>
+        </div>
+        <div className="pv-block"><span className="pv-title">Colunas</span>
+          <div className="chips">{COLS.map(([k, l]) => (
+            <button key={k} type="button" className={`chip ${cfg.cols.includes(k) ? "on" : ""}`} aria-pressed={cfg.cols.includes(k)}
+              onClick={() => set({ cols: COLS.map((c) => c[0]).filter((x) => (x === k ? !cfg.cols.includes(k) : cfg.cols.includes(x))) })}>{l}</button>))}</div>
+        </div>
+        <div className="pv-block wide"><span className="pv-title">Filtros</span>
+          <div className="grid-form">
+            <L t="Área"><Sel value={cfg.f.area} onChange={(v) => setF("area", v)} options={allOpt("Todas", meta.areas)} /></L>
+            <L t="Forma farmacêutica"><Sel value={cfg.f.form} onChange={(v) => setF("form", v)} options={allOpt("Todas", meta.formas)} /></L>
+            <L t="Tipo"><Sel value={cfg.f.product_type} onChange={(v) => setF("product_type", v)} options={allOpt("Todos", meta.tipos)} /></L>
+            <L t="Empresa"><Sel value={cfg.f.company} onChange={(v) => setF("company", v)} options={allOpt("Todas", distinct("company"))} /></L>
+            <L t="Ano inicial (de)"><input inputMode="numeric" placeholder="ex.: 2020" value={cfg.yFrom} onChange={(e) => set({ yFrom: e.target.value.replace(/\D/g, "").slice(0, 4) })} /></L>
+            <L t="Ano inicial (até)"><input inputMode="numeric" placeholder="ex.: 2026" value={cfg.yTo} onChange={(e) => set({ yTo: e.target.value.replace(/\D/g, "").slice(0, 4) })} /></L>
+            <div className="field field-check"><span className="lbl">Opções</span>
+              <Check checked={cfg.onlyConf} onChange={(v) => set({ onlyConf: v })}>Só confirmados</Check>
+              <Check checked={cfg.useEst} onChange={(v) => set({ useEst: v })}>Incluir datas estimadas</Check>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {!rows ? <Skeleton rows={3} /> : !result ? null : (
+        <div className="card">
+          <div className="title-row"><h3>{EV_LABEL[cfg.from]} → {EV_LABEL[cfg.to]} <span className="muted small">(meses)</span></h3>
+            <span className="small muted">{result.total ? result.total.n : 0} produtos no cálculo · {result.semDatas} sem as duas datas{result.fora ? ` · ${result.fora} fora da faixa 0–${maxM} meses` : ""}</span></div>
+          {!result.out.length ? <p className="muted">Nenhum produto com as duas datas para esse intervalo e filtros. Ajuste os filtros ou preencha a Base de dados.</p> : (
+            <table className="pivot"><thead><tr>
+              {cfg.dims.map((d, i) => <th key={d}><button type="button" className="th-sort" onClick={() => sortBy("_dim")}>{DIMS[d]}{i === 0 ? arrow("_dim") : ""}</button></th>)}
+              {cols.map(([k, l, tip]) => <th key={k} className="num"><button type="button" className="th-sort" onClick={() => sortBy(k === "conf" ? "conf" : k)}>{l}{arrow(k)}</button><Tip text={tip} /></th>)}
+            </tr></thead>
+              <tbody>{result.out.map((r, i) => (
+                <tr key={i}>{r.dims.map((v, j) => <td key={j}>{v}</td>)}
+                  {cols.map(([k]) => <td key={k} className={`num ${k === "min" ? "min" : k === "mean" ? "mean" : ""}`}>{cell(r, k)}</td>)}</tr>))}</tbody>
+              {result.total && cfg.dims.length > 0 && <tfoot><tr>
+                {cfg.dims.map((_, j) => <td key={j}>{j === 0 ? "Total" : ""}</td>)}
+                {cols.map(([k]) => <td key={k} className="num">{cell(result.total, k)}</td>)}</tr></tfoot>}
+            </table>)}
+        </div>)}
     </div>);
 }
 
-/* ================= Histórico ================= */
-function History({ meta, companies, user }) {
-  const [rows, setRows] = useState(null); const [area, setArea] = useState("");
-  const blank = { area: "SNC", company: companies[0]?.name || "", product_name: "", molecule: "", product_type: "Genérico", registration_date: "", launch_date: "", confirmed: false, include: true, source: "PMB/IQVIA", notes: "" };
-  const [f, setF] = useState(blank); const a = useAsync(); const editor = can(user, "admin", "editor");
-  const load = useCallback(() => api(`/api/history${area ? `?area=${encodeURIComponent(area)}` : ""}`).then(setRows), [area]);
-  useEffect(() => { a.run(load); }, [load]);
-  const flags = (r, k) => a.run(async () => { await api(`/api/history/${r.id}/flags?confirmed=${k === "confirmed" ? !r.confirmed : !!r.confirmed}&include=${k === "include" ? !r.include : !!r.include}`, { method: "PUT" }); await load(); });
-  const upload = (file) => { const fd = new FormData(); fd.append("file", file);
-    a.run(async () => { const r = await api("/api/history/import", { method: "POST", form: fd }); await load();
-      if (r.erros.length) a.setErr(`Importadas ${r.importadas}. Erros: ${r.erros.join(" | ")}`); return r; }, "Importação concluída"); };
+/* ================= Base de dados ================= */
+const blankBase = (companies) => ({ area: "SNC", company: companies[0]?.name || "", product_name: "", molecule: "", product_type: "Genérico",
+  form: "Não informada", priority: "Ordinária", dates: {}, confirmed: false, include: true, source: "", notes: "" });
+
+function BaseForm({ meta, companies, initial, onSave, onCancel, busy }) {
+  const [f, setF] = useState(initial);
+  useEffect(() => setF(initial), [initial]);
+  const set = (k) => (v) => setF({ ...f, [k]: v });
+  const setDate = (k, patch) => setF({ ...f, dates: { ...f.dates, [k]: { date: "", estimated: false, ...f.dates[k], ...patch } } });
+  const submit = (e) => { e.preventDefault(); onSave({ ...f, dates: cleanDates(f.dates) }); };
   return (
-    <div className="page"><div className="title-row"><h2>Histórico de lançamentos</h2>
-      <Sel value={area} onChange={setArea} aria-label="Filtrar área" options={[{ v: "", l: "Todas as áreas" }, ...meta.areas.map((x) => ({ v: x, l: x }))]} /></div>
+    <form onSubmit={submit}>
+      <div className="grid-form">
+        <L t="Área"><Sel value={f.area} onChange={set("area")} options={meta.areas} /></L>
+        <L t="Empresa" hint="Não achou? Cadastre na aba Empresas."><Sel value={f.company} onChange={set("company")} options={companies.map((c) => c.name)} /></L>
+        <L t="Produto" tip={H.produto}><input value={f.product_name} maxLength={120} onChange={(e) => set("product_name")(e.target.value)} /></L>
+        <L t="Molécula *"><input value={f.molecule} maxLength={120} required onChange={(e) => set("molecule")(e.target.value)} /></L>
+        <L t="Forma farmacêutica" tip={H.forma}><Sel value={f.form} onChange={set("form")} options={meta.formas} /></L>
+        <L t="Tipo" tip={H.tipo}><Sel value={f.product_type} onChange={set("product_type")} options={meta.tipos} /></L>
+        <L t="Prioridade Anvisa" tip={H.prioridade}><Sel value={f.priority} onChange={set("priority")} options={meta.prioridades} /></L>
+        <L t="Fonte (opcional)" tip={H.fonte}><input value={f.source} maxLength={200} onChange={(e) => set("source")(e.target.value)} /></L>
+      </div>
+      <p className="small muted dates-title">Datas (preencha só as que tiver)</p>
+      <div className="dates-grid">
+        {ETAPAS.map(([k, lab]) => {
+          const v = f.dates[k] || { date: "", estimated: false };
+          return (
+            <div key={k} className={`date-cell ev-${k} ${v.date ? "filled" : ""}`}>
+              <span className="lbl">{lab}</span>
+              <input type="date" min="2000-01-01" max="2040-12-31" value={v.date} onChange={(e) => setDate(k, { date: e.target.value })} aria-label={lab} />
+              <div className="date-actions">
+                <Check checked={v.estimated} disabled={!v.date} onChange={(c) => setDate(k, { estimated: c })} tip={k === "importacao" ? H.estimado : undefined}>Estimado</Check>
+                {v.date && <button type="button" className="link small" onClick={() => setDate(k, { date: "", estimated: false })}>limpar</button>}
+              </div>
+            </div>);
+        })}
+      </div>
+      <div className="grid-form base-foot">
+        <L t="Observação" className="span-2"><input value={f.notes} maxLength={500} onChange={(e) => set("notes")(e.target.value)} /></L>
+        <div className="field field-check"><span className="lbl">Situação</span>
+          <Check checked={f.confirmed} onChange={set("confirmed")} tip={H.confirmado}>Datas confirmadas</Check>
+          <Check checked={f.include} onChange={set("include")} tip={H.incluir}>Incluir no cálculo</Check>
+        </div>
+        <div className="field field-btn"><span className="lbl" aria-hidden="true">&nbsp;</span>
+          <div className="actions">{onCancel && <button type="button" className="ghost" onClick={onCancel}>Cancelar</button>}
+            <button disabled={busy}>{initial.id ? "Salvar alterações" : "Adicionar à base"}</button></div></div>
+      </div>
+    </form>);
+}
+
+function BasePage({ meta, companies, user }) {
+  const [rows, setRows] = useState(null); const [area, setArea] = useState(""); const [q, setQ] = useState("");
+  const [edit, setEdit] = useState(null); const formRef = useRef(null);
+  const a = useAsync(); const editor = can(user, "admin", "editor");
+  const load = useCallback(() => api("/api/base", { fresh: true }).then(setRows), []);
+  useEffect(() => { a.run(load); }, [load]);
+  const startNew = () => { setEdit(blankBase(companies)); setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50); };
+  const startEdit = (r) => { setEdit({ ...r, dates: Object.fromEntries(Object.entries(r.dates || {}).map(([k, v]) => [k, { ...v }])) });
+    setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50); };
+  const save = (body) => a.run(async () => {
+    const { id, created_by, updated_by, updated_at, ...data } = body;
+    if (id) await api(`/api/base/${id}`, { method: "PUT", body: data }); else await api("/api/base", { method: "POST", body: data });
+    setEdit(null); await load();
+  }, body.id ? "Produto atualizado." : "Produto adicionado à base.");
+  const flags = (r, k) => a.run(async () => { await api(`/api/base/${r.id}/flags?confirmed=${k === "confirmed" ? !r.confirmed : !!r.confirmed}&include=${k === "include" ? !r.include : !!r.include}`, { method: "PUT" }); await load(); });
+  const del = (r) => confirm(`Excluir ${r.company} · ${r.product_name || r.molecule} da base?`) && a.run(async () => { await api(`/api/base/${r.id}`, { method: "DELETE" }); await load(); }, "Excluído.");
+  const upload = (file) => { const fd = new FormData(); fd.append("file", file);
+    a.run(async () => { const r = await api("/api/base/import", { method: "POST", form: fd }); await load();
+      if (r.erros.length) a.setErr(`Importadas ${r.importadas}. Erros: ${r.erros.join(" | ")}`); return r; }, (r) => `Importação concluída: ${r.importadas} produtos.`); };
+  const shown = (rows || []).filter((r) => (!area || r.area === area) && (!q || norm(`${r.company} ${r.product_name} ${r.molecule} ${r.form}`).includes(norm(q))));
+  const dcell = (r, k) => { const v = r.dates?.[k]; return v?.date ? <span className={v.estimated ? "est-date" : ""} title={v.estimated ? "Estimado" : "Real"}>{v.estimated ? "~" : ""}{fmt(v.date)}</span> : <span className="muted">-</span>; };
+  const defLan = (r) => { const d1 = r.dates?.deferimento?.date, d2 = r.dates?.lancamento?.date; return d1 && d2 ? num1((dayMs(d2) - dayMs(d1)) / 86400000 / 30) : "-"; };
+  return (
+    <div className="page">
+      <div className="title-row"><h2>Base de dados</h2>
+        {editor && !edit && <button type="button" onClick={startNew}>+ Adicionar produto</button>}</div>
       <Intro title="O que é esta página">
-        Lista de lançamentos que já aconteceram no mercado, com a data de registro e a data em que o produto começou a vender.
-        É a matéria-prima da aba Benchmarks e do "Completar automaticamente": quanto mais casos confirmados, mais confiáveis ficam as estimativas.
+        Todos os produtos já pesquisados, com as datas de cada etapa (1ª importação, BQV, submissão, deferimento e lançamento), marcadas como
+        reais ou estimadas. É daqui que saem as sugestões ao montar uma timeline (mesma área e molécula), os Benchmarks e o cálculo
+        automático do lançamento (área + forma farmacêutica).
       </Intro>
-      <Legend items={[["Registro", H.registro], ["Lançamento", H.comercializacao], ["Meses", H.meses],
-        ["Confirmado", H.confirmado], ["Incluir no cálculo", H.incluir],
-        ["Importar CSV", "Colunas area;company;product_name;molecule;product_type;registration_date;launch_date;confirmed;source (datas AAAA-MM-DD). Linhas com erro são listadas e as demais entram normalmente."]]} />
+      <Legend items={[["Datas", "Todas opcionais. ~ na frente = data estimada (em itálico)."], ["Def. → Lanç.", "Meses entre deferimento e lançamento (dias ÷ 30)."],
+        ["Forma farmacêutica", H.forma], ["Confirmado", H.confirmado], ["Incluir no cálculo", H.incluir],
+        ["Importar CSV", "Colunas: area;company;product_name;molecule;product_type;form;import_date;bqv_date;submission_date;registration_date;launch_date;confirmed;source. Datas AAAA-MM-DD; coloque ~ na frente para marcar como estimada (ex.: ~2027-05-01). Colunas vazias são ignoradas."]]} />
       <Msg err={a.err} ok={a.ok} />
-      {editor && <div className="card"><h3>Adicionar lançamento histórico</h3>
-        <form className="grid-form" onSubmit={(e) => { e.preventDefault(); a.run(async () => { await api("/api/history", { method: "POST", body: f }); setF(blank); await load(); }, "Adicionado"); }}>
-          <L t="Área"><Sel value={f.area} onChange={(v) => setF({ ...f, area: v })} options={meta.areas} /></L>
-          <L t="Empresa"><Sel value={f.company} onChange={(v) => setF({ ...f, company: v })} options={companies.map((c) => c.name)} /></L>
-          <L t="Produto"><input value={f.product_name} onChange={(e) => setF({ ...f, product_name: e.target.value })} required /></L>
-          <L t="Molécula"><input value={f.molecule} onChange={(e) => setF({ ...f, molecule: e.target.value })} required /></L>
-          <L t="Tipo" tip={H.tipo}><Sel value={f.product_type} onChange={(v) => setF({ ...f, product_type: v })} options={meta.tipos} /></L>
-          <L t="Registro (deferimento)" tip={H.registro}><input type="date" value={f.registration_date} onChange={(e) => setF({ ...f, registration_date: e.target.value })} required /></L>
-          <L t="Início comercialização" tip={H.comercializacao}><input type="date" value={f.launch_date} onChange={(e) => setF({ ...f, launch_date: e.target.value })} required /></L>
-          <L t="Fonte" tip={H.fonte}><input value={f.source} onChange={(e) => setF({ ...f, source: e.target.value })} /></L>
-          <div className="field field-check"><span className="lbl">Situação</span><Check checked={f.confirmed} onChange={(v) => setF({ ...f, confirmed: v })} tip={H.confirmado}>Data confirmada</Check></div>
-          <div className="field field-btn"><span className="lbl" aria-hidden="true">&nbsp;</span><button>Adicionar</button></div>
-        </form>
-        <div className="import-row"><span className="small muted">Ou importe vários de uma vez em CSV:</span>
-          <input type="file" accept=".csv,text/csv" onChange={(e) => e.target.files[0] && upload(e.target.files[0])} /></div></div>}
-      {!rows ? <Skeleton rows={3} /> : <table><thead><tr><th>Área</th><th>Empresa</th><th>Produto</th><th>Molécula</th><th>Tipo</th>
-        <th>Registro <Tip text={H.registro} /></th><th>Lançamento <Tip text={H.comercializacao} /></th><th>Meses <Tip text={H.meses} /></th>
-        <th>Confirmado <Tip text={H.confirmado} /></th><th>Incluir no cálculo <Tip text={H.incluir} /></th></tr></thead>
-        <tbody>{rows.map((r) => <tr key={r.id} className={r.include ? "" : "inactive"}><td>{r.area}</td><td>{r.company}</td><td>{r.product_name}</td><td>{r.molecule}</td><td>{r.product_type}</td>
-          <td>{fmt(r.registration_date)}</td><td>{fmt(r.launch_date)}</td><td><b>{r.months}</b></td>
-          <td className="center"><input type="checkbox" disabled={!editor} checked={!!r.confirmed} onChange={() => flags(r, "confirmed")} aria-label="Confirmado" /></td>
-          <td className="center"><input type="checkbox" disabled={!editor} checked={!!r.include} onChange={() => flags(r, "include")} aria-label="Incluir" /></td></tr>)}</tbody></table>}
+      {editor && edit && <div className="card" ref={formRef}><h3>{edit.id ? `Editar: ${edit.company} · ${edit.product_name || edit.molecule}` : "Novo produto na base"}</h3>
+        <BaseForm meta={meta} companies={companies} initial={edit} onSave={save} onCancel={() => setEdit(null)} busy={a.busy} /></div>}
+      <div className="filters">
+        <L t="Buscar" className="grow"><input type="search" placeholder="Empresa, produto, molécula ou forma" value={q} onChange={(e) => setQ(e.target.value)} /></L>
+        <L t="Área"><Sel value={area} onChange={setArea} options={allOpt("Todas as áreas", meta.areas)} /></L>
+        {editor && <L t="Importar CSV"><input type="file" accept=".csv,text/csv" onChange={(e) => { if (e.target.files[0]) upload(e.target.files[0]); e.target.value = ""; }} /></L>}
+      </div>
+      {!rows ? <Skeleton rows={3} /> : !shown.length ? <div className="empty">Nenhum produto encontrado.</div> : (
+        <table className="base-table"><thead><tr><th>Área</th><th>Empresa</th><th>Produto</th><th>Molécula</th><th>Forma</th><th>Tipo</th>
+          {ETAPAS.map(([k, l]) => <th key={k}>{l}</th>)}<th className="num">Def. → Lanç. (m)</th>
+          <th>Confirmado <Tip text={H.confirmado} /></th><th>Incluir <Tip text={H.incluir} /></th>{editor && <th />}</tr></thead>
+          <tbody>{shown.map((r) => <tr key={r.id} className={r.include ? "" : "inactive"} title={r.notes || undefined}>
+            <td>{r.area}</td><td>{r.company}</td><td>{r.product_name || <span className="muted">-</span>}</td><td>{r.molecule}</td><td>{r.form}</td><td>{r.product_type}</td>
+            {ETAPAS.map(([k]) => <td key={k} className="nowrap">{dcell(r, k)}</td>)}<td className="num"><b>{defLan(r)}</b></td>
+            <td className="center"><input type="checkbox" disabled={!editor} checked={!!r.confirmed} onChange={() => flags(r, "confirmed")} aria-label="Confirmado" /></td>
+            <td className="center"><input type="checkbox" disabled={!editor} checked={!!r.include} onChange={() => flags(r, "include")} aria-label="Incluir" /></td>
+            {editor && <td className="nowrap"><button type="button" className="link" onClick={() => startEdit(r)}>editar</button>
+              <button type="button" className="link danger" onClick={() => del(r)}>excluir</button></td>}
+          </tr>)}</tbody></table>)}
     </div>);
 }
 
@@ -507,8 +785,8 @@ function Companies({ companies, reload, user }) {
   const [f, setF] = useState({ name: "", aliases: "" }); const a = useAsync();
   return (<div className="page"><h2>Empresas</h2>
     <Intro title="O que é esta página">
-      Lista oficial de empresas. Aparece como sugestão no campo "Empresa" das timelines e evita que a mesma empresa apareça com nomes
-      diferentes no Histórico (ex.: "Brainfarma" e "Neo Química" viram "Hypera"), o que bagunçaria os benchmarks.
+      Lista oficial de empresas. Aparece como sugestão nas timelines e evita que a mesma empresa apareça com nomes diferentes
+      na Base de dados (ex.: "Brainfarma" e "Neo Química" viram "Hypera"), o que bagunçaria os benchmarks.
     </Intro>
     <Legend items={[["Empresa", "Nome oficial usado nos cálculos e sugerido nas timelines."], ["Apelidos", H.apelidos]]} />
     <Msg err={a.err} ok={a.ok} />
@@ -522,8 +800,7 @@ function Companies({ companies, reload, user }) {
 function Sources() {
   return (<div className="page"><h2>Onde consultar cada data</h2>
     <Intro title="O que é esta página">
-      Atalhos para os sites onde cada data é encontrada. A coleta é manual: abra a fonte, confirme a data e preencha na timeline.
-      A etiqueta de cada cartão indica a etapa.
+      Atalhos para os sites onde cada data é encontrada. A coleta é manual: abra a fonte, confirme a data e preencha na Base de dados ou na timeline.
     </Intro>
     <div className="tiles">{SOURCES.map((s, i) => (<a key={i} className="tile" href={sourceUrl(s, "")} target="_blank" rel="noopener noreferrer">
       <span className="pill">{EV_LABEL[s.key] || "Geral"}</span><b>{s.name}</b><span className="small">{s.what}</span><span className="small muted">{s.note}</span><span className="arrow">Abrir site →</span></a>))}</div></div>);
@@ -538,7 +815,7 @@ function Users({ user }) {
       Crie contas para a equipe e controle quem pode alterar dados. Só e-mails @libbs.com.br são aceitos. Desativar um usuário
       encerra o acesso dele na hora, em todos os dispositivos, sem apagar o histórico do que ele fez.
     </Intro>
-    <Legend items={[["Administrador", "Faz tudo, inclusive gerenciar usuários."], ["Editor", "Cria, edita, duplica e exclui timelines; edita histórico e empresas."],
+    <Legend items={[["Administrador", "Faz tudo, inclusive gerenciar usuários."], ["Editor", "Cria, edita e exclui timelines e itens da Base de dados; edita empresas."],
       ["Leitor", "Só visualiza e gera PowerPoint. Não altera nada."], ["Senha inicial", "Mínimo de 10 caracteres, com 1 letra maiúscula e 1 número. Peça para a pessoa trocar em Conta → Alterar senha."]]} />
     <Msg err={a.err} ok={a.ok} />
     <form className="card grid-form" onSubmit={(e) => { e.preventDefault(); a.run(async () => { await api("/api/users", { method: "POST", body: f }); setF({ email: "", name: "", password: "", role: "editor" }); await load(); }, "Usuário criado"); }}>
@@ -574,12 +851,12 @@ function PasswordForm({ onDone }) {
 function HelpGuide() {
   return (
     <div className="help">
-      <section><h4>Timelines</h4><p>Lista de todas as timelines da equipe. Clique em <b>+ Nova timeline</b>, dê um título, preencha uma linha por empresa com o mês/ano das etapas e clique em <b>Salvar</b> (ou Ctrl+S). A prévia atualiza sozinha. <b>⬇ Gerar PowerPoint</b> baixa o slide pronto.</p></section>
-      <section><h4>Completar automaticamente</h4><p>Quando ligado, o sistema estima o que faltar: deferimento (submissão + 24 meses, ou 18 se prioritária) e lançamento mínimo/médio com base no Histórico. Datas digitadas sempre têm prioridade.</p></section>
-      <section><h4>Benchmarks e Histórico</h4><p>O Histórico guarda lançamentos reais (registro → início das vendas). Os Benchmarks resumem esses tempos por área, tipo e empresa. Quanto mais casos confirmados, melhores as estimativas.</p></section>
-      <section><h4>Empresas e Fontes</h4><p>Empresas é a lista oficial (com apelidos). Fontes tem os links para consultar cada data (LogComex, Plataforma Brasil, Anvisa, DOU, CMED, PMB, Cortellis).</p></section>
+      <section><h4>Timelines</h4><p>Clique em <b>+ Nova timeline</b>, preencha título, molécula e área. Se a Base de dados tiver produtos da mesma molécula, o sistema sugere adicioná-los. Em cada linha, <b>⤓ Preencher da base</b> traz um produto já pesquisado. <b>Salvar</b> (ou Ctrl+S) grava para a equipe; <b>⬇ Gerar PowerPoint</b> baixa o slide.</p></section>
+      <section><h4>Completar automaticamente</h4><p>Só para frente: estima o deferimento (submissão + 24 meses, ou 18 se prioritária) e o lançamento mínimo/médio pela Base de dados, comparando mesma área e mesma forma farmacêutica. Datas digitadas sempre têm prioridade.</p></section>
+      <section><h4>Base de dados</h4><p>Produtos já pesquisados com as datas de cada etapa (real ou estimada). Alimenta as sugestões, os Benchmarks e o cálculo automático. Dá para importar em CSV. Na timeline, <b>Salvar na base</b> grava as datas de uma linha.</p></section>
+      <section><h4>Benchmarks</h4><p>Tabela dinâmica: escolha o intervalo entre etapas, como agrupar (área, forma, empresa...), as colunas e os filtros. <b>Exportar para Excel</b> baixa a tabela como está na tela.</p></section>
       <section><h4>Perfis</h4><p><b>Leitor</b> vê e gera PPT. <b>Editor</b> também cria, altera e exclui. <b>Administrador</b> também gerencia usuários.</p></section>
-      <section><h4>Dicas</h4><p>Passe o mouse no <span className="tip static">?</span> para ver explicações. Use <b>Duplicar</b> para criar cenários (otimista/pessimista) sem refazer tudo. Em computador compartilhado, entre sem "Mantenha conectado".</p></section>
+      <section><h4>Dicas</h4><p>Passe o mouse no <span className="tip static">?</span> para ver explicações. Use <b>Duplicar</b> para criar cenários (otimista/pessimista). Em computador compartilhado, entre sem "Mantenha conectado".</p></section>
     </div>);
 }
 
@@ -637,7 +914,7 @@ function UserMenu({ user, theme, setTheme, onPassword, onHelp, onUsers, onLogout
 /* ================= Header / App ================= */
 const TAB_HELP = {
   timelines: "Timelines salvas da equipe: crie, edite e gere o PowerPoint",
-  bench: "Tempo médio entre registro e lançamento", hist: "Lançamentos passados que alimentam os benchmarks",
+  bench: "Tabela dinâmica com os tempos entre etapas", base: "Produtos pesquisados com as datas de cada etapa",
   comp: "Lista oficial de empresas e apelidos", src: "Links para consultar cada data",
 };
 
@@ -669,7 +946,7 @@ export default function App() {
     try {
       const [u, m, c] = await Promise.all([api("/api/auth/me"), api("/api/meta"), api("/api/companies")]);
       transition(() => { setUser(u); setMeta(m); setCompanies(c); });
-      api("/api/benchmarks").catch(() => {});
+      api("/api/base").catch(() => {});
     } catch (e) { setErr(e.message); }
   }, []);
   useEffect(() => { if (hasToken()) boot(); }, [boot]);
@@ -681,7 +958,7 @@ export default function App() {
   };
   if (!user) return <Login onLogin={() => boot()} />;
   if (!meta) return <div className="pad"><Skeleton rows={3} />{err && <Msg err={err} />}</div>;
-  const tabs = [["timelines", "Timelines"], ["bench", "Benchmarks"], ["hist", "Histórico"], ["comp", "Empresas"], ["src", "Fontes"]];
+  const tabs = [["timelines", "Timelines"], ["bench", "Benchmarks"], ["base", "Base de dados"], ["comp", "Empresas"], ["src", "Fontes"]];
   const menu = <UserMenu user={user} theme={theme} setTheme={setTheme} onPassword={() => setModal("password")} onHelp={() => setModal("help")}
     onUsers={() => go("users")} onLogoutAll={logoutAll} onLogout={logout} />;
   return (
@@ -689,8 +966,8 @@ export default function App() {
       <Header tabs={tabs} page={page} go={go} menu={menu} />
       <main key={page}>
         {page === "timelines" && <Timelines meta={meta} companies={companies} user={user} />}
-        {page === "bench" && <Benchmarks />}
-        {page === "hist" && <History meta={meta} companies={companies} user={user} />}
+        {page === "bench" && <Benchmarks meta={meta} />}
+        {page === "base" && <BasePage meta={meta} companies={companies} user={user} />}
         {page === "comp" && <Companies companies={companies} reload={loadCompanies} user={user} />}
         {page === "src" && <Sources />}
         {page === "users" && user.role === "admin" && <Users user={user} />}

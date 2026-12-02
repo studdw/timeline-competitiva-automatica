@@ -1,9 +1,9 @@
-"""Motor de cálculo: intervalos, benchmarks e estimativas. Nenhum tempo é digitado à mão.
+"""Motor de cálculo: intervalos e estimativas. Nenhum tempo é digitado à mão.
 
-Desempenho: empresas e histórico carregados 1x por cálculo, eventos da molécula em 1 consulta,
-cache em memória limpo automaticamente a cada alteração.
+Base: tabela market_products (aba "Base de dados"). O tempo entre deferimento e lançamento
+é estimado por ÁREA + FORMA FARMACÊUTICA, usando só produtos com as duas datas REAIS.
 """
-import statistics, threading, unicodedata
+import json, statistics, threading, unicodedata
 from datetime import date, timedelta
 from . import config, db
 
@@ -63,35 +63,55 @@ def _company_map():
 def canonical_company(name):
     return _company_map().get(norm(name), name.strip())
 
-# ---------------- Benchmarks ----------------
-def _history_rows():
+# ---------------- Base de dados ----------------
+def base_rows():
+    """Todos os produtos da base, com as datas já decodificadas."""
+    def load():
+        out = []
+        for r in db.all_("SELECT * FROM market_products ORDER BY area, molecule, company, id"):
+            r = dict(r)
+            r["dates"] = json.loads(r.pop("dates_json") or "{}")
+            out.append(r)
+        return out
+    return _cached("base", load)
+
+def _launch_rows():
+    """Produtos com deferimento e lançamento REAIS, usados para estimar o tempo entre os dois."""
     def load():
         cmap = _company_map()
         rows = []
-        for r in db.all_("SELECT * FROM launch_history WHERE include=1"):
-            m = months_between(d(r["registration_date"]), d(r["launch_date"]))
+        for r in base_rows():
+            if not r["include"]:
+                continue
+            df, la = r["dates"].get("deferimento"), r["dates"].get("lancamento")
+            if not df or not la or df.get("estimated") or la.get("estimated"):
+                continue
+            m = months_between(d(df["date"]), d(la["date"]))
             if 0 <= m <= config.JANELA_HIST_MAX_MESES:
                 rows.append({**r, "months": m, "company_c": cmap.get(norm(r["company"]), r["company"].strip())})
         return rows
-    return _cached("history", load)
+    return _cached("launch", load)
 
 def _stats(rows, basis):
     vals = [r["months"] for r in rows]
     best = min(rows, key=lambda r: r["months"])
+    name = best["product_name"] or best["molecule"]
     return {"basis": basis, "n": len(vals), "min": round(min(vals), 1), "mean": round(statistics.mean(vals), 1),
             "median": round(statistics.median(vals), 1), "max": round(max(vals), 1),
-            "best": f'{best["product_name"]} ({best["company"]})',
+            "best": f'{name} ({best["company"]})',
             "confirmed_share": round(sum(1 for r in rows if r["confirmed"]) / len(rows), 2)}
 
-def benchmark_for(area, company, product_type, rows=None):
-    """Hierarquia: empresa+área -> empresa -> área+tipo -> área -> geral."""
-    rows = rows if rows is not None else _history_rows()
+def benchmark_for(area, company, form, rows=None):
+    """Hierarquia: empresa na área -> área+forma -> área -> forma (todas as áreas) -> empresa -> geral."""
+    rows = rows if rows is not None else _launch_rows()
     comp = canonical_company(company)
+    has_form = bool(form) and form != "Não informada"
     tiers = [
         (lambda r: r["company_c"] == comp and r["area"] == area, config.MIN_AMOSTRA_EMPRESA, f"{comp} em {area}"),
+        (lambda r: has_form and r["area"] == area and r["form"] == form, config.MIN_AMOSTRA_AREA, f"{area} · {form}"),
+        (lambda r: r["area"] == area, config.MIN_AMOSTRA_AREA, f"{area} (todas as formas)"),
+        (lambda r: has_form and r["form"] == form, config.MIN_AMOSTRA_AREA, f"{form} (todas as áreas)"),
         (lambda r: r["company_c"] == comp, config.MIN_AMOSTRA_EMPRESA, f"{comp} (todas as áreas)"),
-        (lambda r: r["area"] == area and r["product_type"] == product_type, config.MIN_AMOSTRA_AREA, f"{area} · {product_type}"),
-        (lambda r: r["area"] == area, config.MIN_AMOSTRA_AREA, f"{area} (todos os tipos)"),
         (lambda r: True, 1, "Base geral"),
     ]
     for f, nmin, basis in tiers:
@@ -100,30 +120,13 @@ def benchmark_for(area, company, product_type, rows=None):
             return _stats(sel, basis)
     return None
 
-def benchmark_table():
-    def build():
-        rows = _history_rows()
-        out = {"by_area_type": [], "by_company": [], "by_area": []}
-        for area in config.AREAS:
-            sel = [r for r in rows if r["area"] == area]
-            if sel:
-                out["by_area"].append({"area": area, **_stats(sel, area)})
-            for t in sorted({r["product_type"] for r in sel}):
-                out["by_area_type"].append({"area": area, "product_type": t,
-                                            **_stats([r for r in sel if r["product_type"] == t], f"{area} · {t}")})
-            for c in sorted({r["company_c"] for r in sel}):
-                out["by_company"].append({"area": area, "company": c, **_stats([r for r in sel if r["company_c"] == c], c)})
-        out["areas_sem_dados"] = [a for a in config.AREAS if not any(r["area"] == a for r in rows)]
-        return out
-    return _cached("benchmarks", build)
-
-# ---------------- Timeline por produto ----------------
+# ---------------- Timeline por linha (só para frente) ----------------
 def compute_product(p, events, area, rows=None):
     by = {}
     for e in sorted(events, key=lambda e: e["date"]):
         by.setdefault(e["event_type"], []).append(e)
     first = lambda t: by.get(t, [None])[0]
-    imp, bqv, sub, dfr, lan, ind = (first(t) for t in ["importacao", "bqv", "submissao", "deferimento", "lancamento", "indeferimento"])
+    imp, bqv, sub, dfr, lan = (first(t) for t in ["importacao", "bqv", "submissao", "deferimento", "lancamento"])
     pts = []
     def add(t, ev=None, dt=None, status=None, origin="cadastro"):
         if ev:
@@ -135,12 +138,12 @@ def compute_product(p, events, area, rows=None):
     defer_date = None
     if dfr:
         add("deferimento", dfr); defer_date = d(dfr["date"])
-    elif sub and not ind:
+    elif sub:
         months = config.MESES_ANALISE_ANVISA.get(p["priority"], 24)
         defer_date = add_months(d(sub["date"]), months)
         add("deferimento", dt=defer_date, status="Estimado", origin=f"submissão + {months} meses ({p['priority']})")
 
-    bench = benchmark_for(area, p["company"], p["product_type"], rows)
+    bench = benchmark_for(area, p["company"], p.get("form"), rows)
     launch_min = None
     if lan:
         add("lancamento", lan)
@@ -152,8 +155,6 @@ def compute_product(p, events, area, rows=None):
     intervals = {}
     if imp and sub:
         intervals["importacao_submissao_meses"] = round(months_between(d(imp["date"]), d(sub["date"])), 1)
-    if bqv and sub:
-        intervals["bqv_submissao_meses"] = round(months_between(d(bqv["date"]), d(sub["date"])), 1)
     if sub and defer_date:
         intervals["submissao_deferimento_meses"] = round(months_between(d(sub["date"]), defer_date), 1)
     if defer_date and lan:
@@ -162,25 +163,4 @@ def compute_product(p, events, area, rows=None):
         intervals["tempo_minimo_meses"] = bench["min"]
         intervals["tempo_medio_meses"] = bench["mean"]
     return {"product": p, "points": sorted(pts, key=lambda x: x["date"]), "benchmark": bench,
-            "intervals": intervals, "indeferido": bool(ind)}
-
-def molecule_timeline(molecule_id):
-    def build():
-        m = db.one("SELECT * FROM molecules WHERE id=?", (molecule_id,))
-        if not m:
-            return None
-        prods = db.all_("SELECT * FROM products WHERE molecule_id=? ORDER BY grp, is_libbs, sort_order, id", (molecule_id,))
-        evs = db.all_("""SELECT e.* FROM events e JOIN products p ON p.id = e.product_id
-                         WHERE p.molecule_id=? ORDER BY e.date, e.id""", (molecule_id,))
-        by_prod = {}
-        for e in evs:
-            by_prod.setdefault(e["product_id"], []).append(e)
-        rows = _history_rows()
-        out = []
-        for p in prods:
-            pe = by_prod.get(p["id"], [])
-            item = compute_product(p, pe, m["area"], rows)
-            item["events"] = pe
-            out.append(item)
-        return {"molecule": m, "products": out}
-    return _cached(("timeline", molecule_id), build)
+            "intervals": intervals, "indeferido": False}
