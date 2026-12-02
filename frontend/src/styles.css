@@ -215,6 +215,7 @@ td.center input{display:block;margin:0 auto}
   transition:transform .2s var(--ease),box-shadow .2s var(--ease),border-color .2s var(--ease)}
 .tl-card:hover,.tl-card:focus-within{transform:scale(1.025);box-shadow:var(--shadow-2);
   border-color:color-mix(in srgb,var(--mu) 30%,var(--bd));background:var(--surface);z-index:1}
+.tl-open:hover,.tl-open:focus-visible{background:transparent;transform:none;color:inherit}
 .tl-open{all:unset;box-sizing:border-box;display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:16px 16px 12px 18px;width:100%;cursor:pointer;flex:1}
 .tl-open b{overflow-wrap:anywhere}
 .tl-open .arrow{margin-top:4px}
