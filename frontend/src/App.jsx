@@ -899,13 +899,13 @@ function UserMenu({ user, theme, setTheme, onPassword, onHelp, onUsers, onLogout
             </div>
           </div>
           <div className="umenu-list">
-            <button type="button" role="menuitem" onClick={pick(onPassword)}><span aria-hidden="true">🔒</span>Alterar senha</button>
-            {user.role === "admin" && <button type="button" role="menuitem" onClick={pick(onUsers)}><span aria-hidden="true">👥</span>Usuários e permissões</button>}
-            <button type="button" role="menuitem" onClick={pick(onHelp)}><span aria-hidden="true">❔</span>Como usar o sistema</button>
+            <button type="button" role="menuitem" onClick={pick(onPassword)}><span aria-hidden="true"></span>Alterar senha</button>
+            {user.role === "admin" && <button type="button" role="menuitem" onClick={pick(onUsers)}><span aria-hidden="true"></span>Usuários e permissões</button>}
+            <button type="button" role="menuitem" onClick={pick(onHelp)}><span aria-hidden="true"></span>Como usar o sistema</button>
           </div>
           <div className="umenu-list sep">
-            <button type="button" role="menuitem" onClick={pick(onLogoutAll)}><span aria-hidden="true">⎋</span>Sair de todos os dispositivos</button>
-            <button type="button" role="menuitem" className="danger" onClick={pick(onLogout)}><span aria-hidden="true">↪</span>Sair</button>
+            <button type="button" role="menuitem" onClick={pick(onLogoutAll)}><span aria-hidden="true"></span>Sair de todos os dispositivos</button>
+            <button type="button" role="menuitem" className="danger" onClick={pick(onLogout)}><span aria-hidden="true"></span>Sair</button>
           </div>
         </div>)}
     </div>);
