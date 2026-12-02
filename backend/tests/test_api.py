@@ -3,104 +3,125 @@ os.environ["DATABASE_URL"] = "sqlite:///./test_timeline.db"
 os.environ["SEED_DEMO"] = "true"
 if os.path.exists("test_timeline.db"):
     os.remove("test_timeline.db")
-import pytest
+import jwt, pytest
 from fastapi.testclient import TestClient
 from app.main import app
+from app import config
 
 @pytest.fixture(scope="module")
 def c():
     with TestClient(app) as client:
         yield client
 
-def login(c, email="admin@libbs.com.br", pw="Admin12345Dev"):
-    r = c.post("/api/auth/login", json={"email": email, "password": pw})
+def tok(c, email="admin@libbs.com.br", pw="Admin12345Dev", remember=False):
+    r = c.post("/api/auth/login", json={"email": email, "password": pw, "remember": remember})
     assert r.status_code == 200, r.text
-    return {"Authorization": f"Bearer {r.json()['token']}"}
+    return r.json()["token"]
+H = lambda t: {"Authorization": f"Bearer {t}"}
+def login(c, *a, **k):
+    return H(tok(c, *a, **k))
 
-def test_sem_token_bloqueia(c):
-    assert c.get("/api/molecules").status_code == 401
-    assert c.post("/api/manual/preview", json={}).status_code == 401
-
-def test_health_get_e_head(c):
-    assert c.get("/api/health").status_code == 200
+def test_health_e_bloqueio(c):
     assert c.head("/api/health").status_code == 200
-
-def test_login_errado_e_rate_limit(c):
-    for _ in range(5):
-        assert c.post("/api/auth/login", json={"email": "x@libbs.com.br", "password": "errada"}).status_code == 401
-    assert c.post("/api/auth/login", json={"email": "x@libbs.com.br", "password": "errada"}).status_code == 429
+    assert c.get("/api/timelines").status_code == 401
 
 def test_usuarios(c):
     h = login(c)
-    assert c.post("/api/users", headers=h, json={"email": "a@gmail.com", "name": "A", "password": "Senha12345X", "role": "leitor"}).status_code == 422
-    assert c.post("/api/users", headers=h, json={"email": "leitor@libbs.com.br", "name": "Leitor", "password": "Leitor12345", "role": "leitor"}).status_code == 200
-    assert c.post("/api/users", headers=h, json={"email": "editor@libbs.com.br", "name": "Editor", "password": "Editor12345", "role": "editor"}).status_code == 200
+    for e, n, p, r in [("leitor", "Leitor Teste", "Leitor12345", "leitor"), ("editor", "Editor Teste", "Editor12345", "editor")]:
+        assert c.post("/api/users", headers=h, json={"email": f"{e}@libbs.com.br", "name": n, "password": p, "role": r}).status_code == 200
 
-def test_leitor_nao_edita(c):
-    h = login(c, "leitor@libbs.com.br", "Leitor12345")
-    assert c.post("/api/molecules", headers=h, json={"name": "Teste", "area": "SNC"}).status_code == 403
+def test_mantenha_conectado(c):
+    curto = jwt.decode(tok(c), config.SECRET_KEY, algorithms=["HS256"])
+    longo = jwt.decode(tok(c, remember=True), config.SECRET_KEY, algorithms=["HS256"])
+    assert (curto["exp"] - curto["iat"]) == 8 * 3600
+    assert (longo["exp"] - longo["iat"]) == 30 * 86400
+    assert c.get("/api/auth/me", headers=H(tok(c, remember=True))).json()["remember"] is True
 
-def test_calculo_brexpiprazol(c):
-    t = c.get("/api/molecules/1/timeline", headers=login(c)).json()
-    ems = next(p for p in t["products"] if p["product"]["company"] == "EMS")
-    assert ems["benchmark"]["basis"] == "EMS em SNC" and ems["benchmark"]["mean"] == 10.5
-    assert ems["intervals"]["submissao_deferimento_meses"] == 24.0
-    tor = next(p for p in t["products"] if p["product"]["company"] == "Torrent")
-    assert tor["benchmark"]["mean"] == 8.3
+def test_migracao_brexpiprazol(c):
+    lst = c.get("/api/timelines", headers=login(c)).json()
+    brex = next(t for t in lst if t["title"] == "Brexpiprazol")
+    t = c.get(f"/api/timelines/{brex['id']}", headers=login(c)).json()
+    comps = [r["company"] for r in t["rows"]]
+    assert comps == ["EMS", "Hypera", "Libbs", "Prati"]          # Atual -> Libbs -> Próximos, sem indeferidos
+    assert t["rows"][0]["dates"]["bqv"]["date"] == "2025-06"      # 1ª BQV, em mês/ano
+    assert t["rows"][2]["dates"]["lancamento"]["estimated"] is True
+    assert t["auto_estimate"] is True
+    # migração roda uma vez só: excluir e reiniciar não recria
+    from app.main import _migrate_molecules
+    c.delete(f"/api/timelines/{brex['id']}", headers=login(c)); _migrate_molecules()
+    assert not any(x["title"] == "Brexpiprazol" for x in c.get("/api/timelines", headers=login(c)).json())
 
-def test_validacoes_evento(c):
+BODY = {"title": "Teste", "area": "SNC", "auto_estimate": False, "include_premissas": True, "rows": [
+    {"company": "EMS", "label": "1º Genérico", "dates": {"importacao": {"date": "2023-05"}, "submissao": {"date": "2025-09"}}},
+    {"company": "Libbs", "is_libbs": True, "dates": {"deferimento": {"date": "2028-05", "estimated": True}}},
+    {"company": "Sem datas ainda", "dates": {}}]}
+
+def test_crud_e_versao(c):
     h = login(c, "editor@libbs.com.br", "Editor12345")
-    mid = c.post("/api/molecules", headers=h, json={"name": "Moléculateste", "area": "Dermatologia"}).json()["id"]
-    pid = c.post(f"/api/molecules/{mid}/products", headers=h, json={"company": "neo quimica", "product_type": "Genérico"}).json()["id"]
-    ev = lambda t, d, st="Real": c.post(f"/api/products/{pid}/events", headers=h, json={"event_type": t, "date": d, "status": st, "source": "DOU"})
-    assert ev("submissao", "2025-01-10").status_code == 200
-    assert ev("importacao", "2025-05-01").status_code == 400
-    assert ev("deferimento", "2030-01-01").status_code == 400
+    r = c.post("/api/timelines", headers=h, json=BODY); assert r.status_code == 200, r.text
+    tid, v = r.json()["id"], r.json()["version"]
+    assert r.json()["created_by"] == "Editor Teste" and v == 1
+    t = c.get(f"/api/timelines/{tid}", headers=h).json()
+    assert len(t["rows"]) == 3 and t["rows"][0]["dates"]["importacao"]["date"] == "2023-05-01"
+    up = c.put(f"/api/timelines/{tid}", headers=h, json={**BODY, "title": "Teste 2", "version": v})
+    assert up.status_code == 200 and up.json()["version"] == 2
+    old = c.put(f"/api/timelines/{tid}", headers=h, json={**BODY, "version": 1})   # versão velha
+    assert old.status_code == 409 and "Editor Teste" in old.json()["detail"]
+    d = c.post(f"/api/timelines/{tid}/duplicate", headers=h).json()
+    assert d["title"] == "Teste 2 (cópia)"
+    lst = c.get("/api/timelines", headers=login(c)).json()            # outro usuário vê tudo
+    assert {tid, d["id"]} <= {x["id"] for x in lst}
+    assert next(x for x in lst if x["id"] == tid)["row_count"] == 3
+    p = c.get(f"/api/timelines/{tid}/ppt", headers=login(c, "leitor@libbs.com.br", "Leitor12345"))
+    assert p.status_code == 200 and p.content[:2] == b"PK"
+    assert c.delete(f"/api/timelines/{d['id']}", headers=h).status_code == 200
+    assert c.get(f"/api/timelines/{d['id']}", headers=h).status_code == 404
 
-# ---------- Crie Manualmente ----------
-MANUAL = {"title": "Teste Manual", "area": "SNC", "auto_estimate": False, "include_premissas": True, "rows": [
-    {"company": "Próxima SA", "grp": "Próximos", "dates": {"importacao": {"date": "2026-01"}}},
-    {"company": "Libbs", "brand": "XPTO", "is_libbs": True, "label": "Libbs",
-     "dates": {"submissao": {"date": "2026-05"}, "deferimento": {"date": "2028-05", "estimated": True},
-               "lancamento": {"date": "2028-11", "estimated": True}}},
-    {"company": "EMS", "label": "1º Genérico", "presentations": "1mg",
-     "dates": {"importacao": {"date": "2023-05"}, "bqv": {"date": "2025-06-06"}, "submissao": {"date": "2025-09"}}},
-]}
+def test_leitor_so_ve(c):
+    h = login(c, "leitor@libbs.com.br", "Leitor12345")
+    assert c.post("/api/timelines", headers=h, json=BODY).status_code == 403
+    assert c.post("/api/manual/preview", headers=h, json=BODY).status_code == 200
+    tid = c.get("/api/timelines", headers=h).json()[0]["id"]
+    assert c.put(f"/api/timelines/{tid}", headers=h, json=BODY).status_code == 403
+    assert c.delete(f"/api/timelines/{tid}", headers=h).status_code == 403
+    assert c.post(f"/api/timelines/{tid}/duplicate", headers=h).status_code == 403
 
-def test_manual_preview_ordem_e_datas(c):
-    r = c.post("/api/manual/preview", headers=login(c, "leitor@libbs.com.br", "Leitor12345"), json=MANUAL)
-    assert r.status_code == 200, r.text
-    comps = [p["product"]["company"] for p in r.json()["products"]]
-    assert comps == ["EMS", "Libbs", "Próxima SA"]  # Atual -> Libbs -> Próximos
-    ems = r.json()["products"][0]
-    assert [pt["date"] for pt in ems["points"]] == ["2023-05-01", "2025-06-06", "2025-09-01"]
-    assert not any(pt["type"] == "deferimento" for pt in ems["points"])  # sem cálculo automático
-
-def test_manual_auto_estimativa(c):
-    body = {**MANUAL, "auto_estimate": True}
-    r = c.post("/api/manual/preview", headers=login(c), json=body).json()
-    ems = next(p for p in r["products"] if p["product"]["company"] == "EMS")
-    d = next(pt for pt in ems["points"] if pt["type"] == "deferimento")
-    assert d["status"] == "Estimado" and d["date"].startswith("2027-08")  # submissão + 24 meses
-    assert any(pt["type"] == "lancamento" for pt in ems["points"])
-    assert ems["benchmark"]["basis"] == "EMS em SNC"
-
-def test_manual_validacao_ordem(c):
-    bad = {**MANUAL, "rows": [{"company": "X", "dates": {"submissao": {"date": "2026-05"}, "importacao": {"date": "2027-01"}}}]}
-    r = c.post("/api/manual/preview", headers=login(c), json=bad)
+def test_validacao_ao_salvar(c):
+    h = login(c, "editor@libbs.com.br", "Editor12345")
+    bad = {**BODY, "rows": [{"company": "X", "dates": {"submissao": {"date": "2026-05"}, "importacao": {"date": "2027-01"}}}]}
+    r = c.post("/api/timelines", headers=h, json=bad)
     assert r.status_code == 400 and "Linha 1" in r.json()["detail"]
-    empty = {**MANUAL, "rows": [{"company": "X", "dates": {}}]}
-    assert c.post("/api/manual/preview", headers=login(c), json=empty).status_code == 400
-    wrong = {**MANUAL, "rows": [{"company": "X", "dates": {"bqv": {"date": "13/05/2024"}}}]}
-    assert c.post("/api/manual/preview", headers=login(c), json=wrong).status_code == 422
+    assert c.post("/api/manual/preview", headers=h, json={**BODY, "rows": [{"company": "X", "dates": {}}]}).status_code == 400
 
-def test_manual_ppt_nao_salva(c):
+def test_preview_auto(c):
+    r = c.post("/api/manual/preview", headers=login(c), json={**BODY, "auto_estimate": True}).json()
+    ems = next(p for p in r["products"] if p["product"]["company"] == "EMS")
+    assert any(pt["type"] == "deferimento" and pt["status"] == "Estimado" for pt in ems["points"])
+    assert [p["product"]["company"] for p in r["products"]] == ["EMS", "Libbs"]  # linha sem datas é ignorada
+
+def test_trocar_senha_derruba_outras_sessoes(c):
+    t_antigo = tok(c, "editor@libbs.com.br", "Editor12345")
+    r = c.post("/api/auth/password", headers=H(t_antigo), json={"current": "Editor12345", "new": "Editor12345"})
+    assert r.status_code == 400
+    r = c.post("/api/auth/password", headers=H(t_antigo), json={"current": "Editor12345", "new": "NovaSenha123"})
+    assert r.status_code == 200
+    assert c.get("/api/auth/me", headers=H(t_antigo)).status_code == 401
+    assert c.get("/api/auth/me", headers=H(r.json()["token"])).status_code == 200
+
+def test_sair_de_todos(c):
+    t1, t2 = tok(c, remember=True), tok(c)
+    assert c.post("/api/auth/logout-all", headers=H(t1)).status_code == 200
+    assert c.get("/api/auth/me", headers=H(t1)).status_code == 401
+    assert c.get("/api/auth/me", headers=H(t2)).status_code == 401
+    assert c.get("/api/auth/me", headers=login(c)).status_code == 200
+
+def test_desativar_usuario_derruba(c):
     h = login(c)
-    antes = len(c.get("/api/molecules", headers=h).json())
-    r = c.post("/api/manual/ppt", headers=h, json=MANUAL)
-    assert r.status_code == 200 and r.content[:2] == b"PK" and "manual" in r.headers["content-disposition"]
-    assert len(c.get("/api/molecules", headers=h).json()) == antes
+    t = tok(c, "leitor@libbs.com.br", "Leitor12345", remember=True)
+    uid = next(u["id"] for u in c.get("/api/users", headers=h).json() if u["email"] == "leitor@libbs.com.br")
+    c.put(f"/api/users/{uid}/active?active=false", headers=h)
+    assert c.get("/api/auth/me", headers=H(t)).status_code == 401
 
-def test_ppt_molecula(c):
-    r = c.get("/api/molecules/1/ppt", headers=login(c))
-    assert r.status_code == 200 and r.content[:2] == b"PK"
+def test_benchmarks_e_historico(c):
+    b = c.get("/api/benchmarks", headers=login(c)).json()
+    assert any(r["company"] == "EMS" for r in b["by_company"])

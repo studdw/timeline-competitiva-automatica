@@ -1,18 +1,31 @@
 const BASE = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
-let token = sessionStorage.getItem("tc_token") || "";
+const KEY = "tc_token";
+
+// "Mantenha conectado" marcado -> localStorage (sobrevive ao fechar o navegador, 30 dias)
+// desmarcado -> sessionStorage (some ao fechar a aba, 8 horas)
+const store = {
+  get: (s) => { try { return s.getItem(KEY) || ""; } catch { return ""; } },
+  set: (s, v) => { try { s.setItem(KEY, v); } catch { /* navegador bloqueou */ } },
+  del: (s) => { try { s.removeItem(KEY); } catch { /* ignore */ } },
+};
+const ls = typeof localStorage !== "undefined" ? localStorage : null;
+const ss = typeof sessionStorage !== "undefined" ? sessionStorage : null;
+let remembered = !!(ls && store.get(ls));
+let token = (ls && store.get(ls)) || (ss && store.get(ss)) || "";
 let onLogout = () => {};
 
-// Cache em memória das leituras (GET): trocar de aba/voltar para uma molécula fica instantâneo.
-// Qualquer alteração (POST/PUT/DELETE) limpa o cache, então nunca mostra dado velho.
+// Cache em memória das leituras (GET). Qualquer alteração limpa o cache.
 const cache = new Map();
 const inflight = new Map();
 export const clearCache = () => cache.clear();
 
-export const setToken = (t) => { token = t; clearCache(); t ? sessionStorage.setItem("tc_token", t) : sessionStorage.removeItem("tc_token"); };
+export function setToken(t, remember = remembered) {
+  token = t; remembered = remember; clearCache();
+  if (ls) store.del(ls); if (ss) store.del(ss);
+  if (t) store.set(remember ? ls : ss, t);
+}
 export const hasToken = () => !!token;
 export const setLogoutHandler = (fn) => { onLogout = fn; };
-
-// "Acorda" o backend do Render (plano free dorme) assim que a tela abre
 export const warmUp = () => fetch(BASE + "/api/health").catch(() => {});
 
 function msg(detail) {
@@ -24,7 +37,12 @@ async function request(path, { method = "GET", body, form, raw } = {}) {
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body) headers["Content-Type"] = "application/json";
-  const res = await fetch(BASE + path, { method, headers, body: form || (body ? JSON.stringify(body) : undefined) });
+  let res;
+  try {
+    res = await fetch(BASE + path, { method, headers, body: form || (body ? JSON.stringify(body) : undefined) });
+  } catch {
+    throw new Error("Sem conexão com o servidor. Verifique a internet ou tente de novo em alguns segundos.");
+  }
   if (res.status === 401 && path !== "/api/auth/login") { setToken(""); onLogout(); throw new Error("Sessão expirada. Entre novamente."); }
   if (!res.ok) {
     let d; try { d = (await res.json()).detail; } catch { d = res.statusText; }
@@ -44,11 +62,15 @@ export async function api(path, opts = {}) {
   return p;
 }
 
-export async function download(path, filename) {
-  const res = await api(path, { raw: true });
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
+async function saveBlob(res, filename) {
+  const url = URL.createObjectURL(await res.blob());
   const a = document.createElement("a");
   a.href = url; a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+export async function download(path, filename) {
+  await saveBlob(await api(path, { raw: true }), filename);
+}
+export async function downloadPost(path, body, filename) {
+  await saveBlob(await request(path, { method: "POST", body, raw: true }), filename);
 }

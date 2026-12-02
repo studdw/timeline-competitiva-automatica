@@ -1,4 +1,4 @@
-import csv, io, re
+import csv, io, json, re
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Optional, Literal, Dict, List
@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field, field_validator
 from . import config, db, engine, security
 from .security import require, current_user
 
+now = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
+
 @asynccontextmanager
 async def lifespan(_app):
     db.init()
@@ -17,6 +19,7 @@ async def lifespan(_app):
     seed.ensure_admin()
     if config.SEED_DEMO:
         seed.seed_if_empty()
+    _migrate_molecules()
     engine.invalidate()
     yield
     db.close()
@@ -35,8 +38,8 @@ async def security_and_cache(request: Request, call_next):
         return JSONResponse({"detail": "Payload muito grande"}, status_code=413)
     resp = await call_next(request)
     if request.method in ("POST", "PUT", "DELETE") and resp.status_code < 400 \
-            and not request.url.path.startswith(("/api/auth", "/api/manual")):
-        engine.invalidate()
+            and request.url.path.startswith(("/api/history", "/api/companies")):
+        engine.invalidate()  # só histórico/empresas mudam os benchmarks
     resp.headers.update({"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
                          "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
                          "Strict-Transport-Security": "max-age=31536000; includeSubDomains"})
@@ -46,7 +49,6 @@ async def security_and_cache(request: Request, call_next):
 async def unhandled(request, exc):
     return JSONResponse({"detail": "Erro interno"}, status_code=500)
 
-now = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
 def audit(user, action, entity, eid=None, detail=""):
     db.run("INSERT INTO audit_log(at,user_email,action,entity,entity_id,detail) VALUES(?,?,?,?,?,?)",
            (now(), user["email"], action, entity, eid, detail[:500]))
@@ -66,7 +68,7 @@ def check_date(v):
     return v
 
 class LoginIn(BaseModel):
-    email: str = Field(max_length=120); password: str = Field(max_length=200)
+    email: str = Field(max_length=120); password: str = Field(max_length=200); remember: bool = False
 
 class UserIn(BaseModel):
     email: str = Field(max_length=120); name: str = Field(min_length=2, max_length=120)
@@ -85,32 +87,6 @@ class PasswordIn(BaseModel):
 class CompanyIn(BaseModel):
     name: str = Field(min_length=2, max_length=80); aliases: str = Txt(300)
 
-class MoleculeIn(BaseModel):
-    name: str = Field(min_length=2, max_length=80); area: AreaT; notes: str = Txt(2000)
-
-class ProductIn(BaseModel):
-    company: str = Field(min_length=2, max_length=80); brand: str = Txt(80); product_type: TipoT
-    priority: Literal["Ordinária", "Prioritária"] = "Ordinária"
-    label: str = Txt(40); presentations: str = Txt(160); grp: Literal["Atual", "Próximos"] = "Atual"
-    is_libbs: bool = False; active: bool = True; sort_order: int = Field(default=0, ge=0, le=999); notes: str = Txt(2000)
-
-class EventIn(BaseModel):
-    event_type: Literal["importacao", "bqv", "submissao", "deferimento", "lancamento", "indeferimento"]
-    date: str; status: Literal["Real", "Estimado"]
-    source: Literal["LogComex", "Plataforma Brasil", "Fila Anvisa", "Consulta Anvisa", "DOU", "CMED",
-                    "Cortellis", "PMB/IQVIA", "Interno Libbs", "Outro"]
-    evidence_url: str = Txt(500); notes: str = Txt(1000)
-    @field_validator("date")
-    @classmethod
-    def vdate(cls, v):
-        return check_date(v)
-    @field_validator("evidence_url")
-    @classmethod
-    def url(cls, v):
-        if v and not v.startswith("https://"):
-            raise ValueError("Link de evidência deve começar com https://")
-        return v
-
 class HistoryIn(BaseModel):
     area: AreaT; company: str = Field(min_length=2, max_length=80)
     product_name: str = Field(min_length=1, max_length=120); molecule: str = Field(min_length=2, max_length=120)
@@ -121,10 +97,11 @@ class HistoryIn(BaseModel):
     def vdates(cls, v):
         return check_date(v)
 
-# ---- Crie Manualmente ----
+# ---- Timelines (linhas digitadas) ----
 ManualEv = Literal["importacao", "bqv", "submissao", "deferimento", "lancamento_min", "lancamento"]
 MANUAL_LABEL = {"importacao": "1ª importação", "bqv": "BQV", "submissao": "submissão", "deferimento": "deferimento",
                 "lancamento_min": "lançamento mínimo", "lancamento": "lançamento"}
+MANUAL_CHAIN = ["importacao", "submissao", "deferimento", "lancamento_min", "lancamento"]
 
 class ManualDate(BaseModel):
     date: str; estimated: bool = False
@@ -132,7 +109,7 @@ class ManualDate(BaseModel):
     @classmethod
     def vdate(cls, v):
         v = v.strip()
-        if re.fullmatch(r"\d{4}-\d{2}", v):  # campo "mês/ano" do navegador
+        if re.fullmatch(r"\d{4}-\d{2}", v):  # campo mês/ano do navegador
             v += "-01"
         return check_date(v)
 
@@ -146,7 +123,10 @@ class ManualRow(BaseModel):
 class ManualIn(BaseModel):
     title: str = Field(min_length=2, max_length=80); area: AreaT = "SNC"
     auto_estimate: bool = False; include_premissas: bool = True
-    rows: List[ManualRow] = Field(min_length=1, max_length=30)
+    rows: List[ManualRow] = Field(min_length=1, max_length=config.MAX_TIMELINE_ROWS)
+
+class TimelineIn(ManualIn):
+    version: Optional[int] = None  # controle de edição simultânea
 
 # ---------------- Auth ----------------
 @app.post("/api/auth/login")
@@ -158,7 +138,8 @@ def login(body: LoginIn, request: Request):
         security.register_fail(key)
         raise HTTPException(401, "E-mail ou senha inválidos")
     security.clear_fails(key)
-    return {"token": security.create_token(u), "user": {"name": u["name"], "email": u["email"], "role": u["role"]}}
+    return {"token": security.create_token(u, body.remember),
+            "user": {"id": u["id"], "name": u["name"], "email": u["email"], "role": u["role"]}}
 
 @app.get("/api/auth/me")
 def me(user=Depends(current_user)):
@@ -169,9 +150,20 @@ def change_password(body: PasswordIn, user=Depends(current_user)):
     u = db.one("SELECT * FROM users WHERE id=?", (user["id"],))
     if not security.verify_password(body.current, u["password_hash"]):
         raise HTTPException(400, "Senha atual incorreta")
+    if body.current == body.new:
+        raise HTTPException(400, "A nova senha precisa ser diferente da atual")
     security.validate_password_policy(body.new)
-    db.run("UPDATE users SET password_hash=? WHERE id=?", (security.hash_password(body.new), user["id"]))
+    # troca a senha e encerra as outras sessões; devolve um token novo para este navegador
+    db.run("UPDATE users SET password_hash=?, token_version=token_version+1 WHERE id=?",
+           (security.hash_password(body.new), user["id"]))
     audit(user, "password", "user", user["id"])
+    fresh = db.one("SELECT * FROM users WHERE id=?", (user["id"],))
+    return {"ok": True, "token": security.create_token(fresh, user.get("remember", False))}
+
+@app.post("/api/auth/logout-all")
+def logout_all(user=Depends(current_user)):
+    db.run("UPDATE users SET token_version=token_version+1 WHERE id=?", (user["id"],))
+    audit(user, "logout_all", "user", user["id"])
     return {"ok": True}
 
 @app.get("/api/users")
@@ -192,7 +184,7 @@ def create_user(body: UserIn, user=Depends(require("admin"))):
 def toggle_user(uid: int, active: bool, user=Depends(require("admin"))):
     if uid == user["id"]:
         raise HTTPException(400, "Você não pode desativar a si mesmo")
-    db.run("UPDATE users SET active=? WHERE id=?", (int(active), uid))
+    db.run("UPDATE users SET active=?, token_version=token_version+1 WHERE id=?", (int(active), uid))
     audit(user, "active" if active else "deactivate", "user", uid)
     return {"ok": True}
 
@@ -200,9 +192,8 @@ def toggle_user(uid: int, active: bool, user=Depends(require("admin"))):
 @app.get("/api/meta")
 def meta(user=Depends(current_user)):
     return {"areas": config.AREAS, "tipos": config.TIPOS_PRODUTO, "prioridades": config.PRIORIDADES,
-            "grupos": config.GRUPOS, "eventos": config.EVENTOS, "status": config.STATUS_EVENTO,
-            "fontes": config.FONTES, "regras": {"dias_por_mes": config.DIAS_POR_MES,
-            "meses_analise_anvisa": config.MESES_ANALISE_ANVISA, "meses_fila_cmed": config.MESES_FILA_CMED}}
+            "grupos": config.GRUPOS, "max_rows": config.MAX_TIMELINE_ROWS,
+            "regras": {"dias_por_mes": config.DIAS_POR_MES, "meses_analise_anvisa": config.MESES_ANALISE_ANVISA}}
 
 @app.get("/api/companies")
 def companies(user=Depends(current_user)):
@@ -221,128 +212,6 @@ def _company_ok(name):
     if not db.one("SELECT id FROM companies WHERE name=?", (c,)):
         raise HTTPException(400, f"Empresa '{name}' não cadastrada. Cadastre em Empresas antes.")
     return c
-
-# ---------------- Moléculas / produtos / eventos ----------------
-@app.get("/api/molecules")
-def molecules(area: Optional[str] = None, user=Depends(current_user)):
-    if area:
-        return db.all_("SELECT * FROM molecules WHERE area=? ORDER BY name", (area,))
-    return db.all_("SELECT * FROM molecules ORDER BY area, name")
-
-@app.post("/api/molecules")
-def add_molecule(body: MoleculeIn, user=Depends(require("admin", "editor"))):
-    if db.one("SELECT id FROM molecules WHERE lower(name)=lower(?)", (body.name.strip(),)):
-        raise HTTPException(409, "Molécula já cadastrada")
-    mid = db.run("INSERT INTO molecules(name,area,notes,created_at) VALUES(?,?,?,?) RETURNING id",
-                 (body.name.strip(), body.area, body.notes, now()))
-    audit(user, "create", "molecule", mid, body.name)
-    return {"id": mid}
-
-@app.delete("/api/molecules/{mid}")
-def del_molecule(mid: int, user=Depends(require("admin"))):
-    db.run("DELETE FROM events WHERE product_id IN (SELECT id FROM products WHERE molecule_id=?)", (mid,))
-    db.run("DELETE FROM products WHERE molecule_id=?", (mid,))
-    db.run("DELETE FROM molecules WHERE id=?", (mid,))
-    audit(user, "delete", "molecule", mid)
-    return {"ok": True}
-
-@app.get("/api/molecules/{mid}/timeline")
-def timeline(mid: int, user=Depends(current_user)):
-    t = engine.molecule_timeline(mid)
-    if not t:
-        raise HTTPException(404, "Molécula não encontrada")
-    return t
-
-@app.post("/api/molecules/{mid}/products")
-def add_product(mid: int, body: ProductIn, user=Depends(require("admin", "editor"))):
-    if not db.one("SELECT id FROM molecules WHERE id=?", (mid,)):
-        raise HTTPException(404, "Molécula não encontrada")
-    comp = _company_ok(body.company)
-    pid = db.run("""INSERT INTO products(molecule_id,company,brand,product_type,priority,label,presentations,grp,is_libbs,
-                    active,sort_order,notes,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
-                 (mid, comp, body.brand, body.product_type, body.priority, body.label, body.presentations, body.grp,
-                  int(body.is_libbs), int(body.active), body.sort_order, body.notes, now()))
-    audit(user, "create", "product", pid, f"{comp} {body.product_type}")
-    return {"id": pid}
-
-@app.put("/api/products/{pid}")
-def upd_product(pid: int, body: ProductIn, user=Depends(require("admin", "editor"))):
-    comp = _company_ok(body.company)
-    n = db.run("""UPDATE products SET company=?,brand=?,product_type=?,priority=?,label=?,presentations=?,grp=?,is_libbs=?,
-               active=?,sort_order=?,notes=?,updated_at=? WHERE id=?""",
-               (comp, body.brand, body.product_type, body.priority, body.label, body.presentations, body.grp,
-                int(body.is_libbs), int(body.active), body.sort_order, body.notes, now(), pid))
-    if not n:
-        raise HTTPException(404, "Produto não encontrado")
-    audit(user, "update", "product", pid)
-    return {"ok": True}
-
-@app.delete("/api/products/{pid}")
-def del_product(pid: int, user=Depends(require("admin", "editor"))):
-    db.run("DELETE FROM events WHERE product_id=?", (pid,))
-    db.run("DELETE FROM products WHERE id=?", (pid,))
-    audit(user, "delete", "product", pid)
-    return {"ok": True}
-
-UNIQUE_EVENTS = {"submissao", "deferimento", "lancamento", "indeferimento"}
-def validate_event(pid, body: EventIn, ignore_id=None):
-    evs = [e for e in db.all_("SELECT * FROM events WHERE product_id=?", (pid,)) if e["id"] != ignore_id]
-    if body.event_type in UNIQUE_EVENTS and any(e["event_type"] == body.event_type for e in evs):
-        raise HTTPException(400, f"Já existe '{body.event_type}' neste produto. Edite o existente.")
-    if body.status == "Real" and date.fromisoformat(body.date) > date.today():
-        raise HTTPException(400, "Data 'Real' não pode estar no futuro. Marque como Estimado.")
-    if body.event_type == "indeferimento" and any(e["event_type"] in ("deferimento", "lancamento") for e in evs):
-        raise HTTPException(400, "Produto com deferimento/lançamento não pode ter indeferimento")
-    order = config.ORDEM_EVENTOS
-    if body.event_type in order:
-        i = order.index(body.event_type)
-        for e in evs:
-            if e["event_type"] not in order:
-                continue
-            j = order.index(e["event_type"])
-            if body.event_type == "bqv" and e["event_type"] == "submissao":
-                if body.date > e["date"] and not any(x["event_type"] == "bqv" and x["date"] <= e["date"] for x in evs):
-                    raise HTTPException(400, f"Primeira BQV ({body.date}) não pode ser depois da submissão ({e['date']})")
-                continue
-            if body.event_type == "submissao" and e["event_type"] == "bqv":
-                continue
-            if j < i and body.date < e["date"]:
-                raise HTTPException(400, f"Ordem inválida: {body.event_type} ({body.date}) antes de {e['event_type']} ({e['date']})")
-            if j > i and body.date > e["date"]:
-                raise HTTPException(400, f"Ordem inválida: {body.event_type} ({body.date}) depois de {e['event_type']} ({e['date']})")
-        if body.event_type == "submissao":
-            bqvs = sorted(e["date"] for e in evs if e["event_type"] == "bqv")
-            if bqvs and bqvs[0] > body.date:
-                raise HTTPException(400, f"Submissão ({body.date}) antes da primeira BQV ({bqvs[0]})")
-
-@app.post("/api/products/{pid}/events")
-def add_event(pid: int, body: EventIn, user=Depends(require("admin", "editor"))):
-    if not db.one("SELECT id FROM products WHERE id=?", (pid,)):
-        raise HTTPException(404, "Produto não encontrado")
-    validate_event(pid, body)
-    eid = db.run("""INSERT INTO events(product_id,event_type,date,status,source,evidence_url,notes,created_by,updated_at)
-                    VALUES(?,?,?,?,?,?,?,?,?) RETURNING id""",
-                 (pid, body.event_type, body.date, body.status, body.source, body.evidence_url, body.notes, user["email"], now()))
-    audit(user, "create", "event", eid, f"{body.event_type} {body.date} {body.status}")
-    return {"id": eid}
-
-@app.put("/api/events/{eid}")
-def upd_event(eid: int, body: EventIn, user=Depends(require("admin", "editor"))):
-    e = db.one("SELECT * FROM events WHERE id=?", (eid,))
-    if not e:
-        raise HTTPException(404, "Evento não encontrado")
-    validate_event(e["product_id"], body, ignore_id=eid)
-    db.run("""UPDATE events SET event_type=?,date=?,status=?,source=?,evidence_url=?,notes=?,created_by=?,updated_at=?
-              WHERE id=?""", (body.event_type, body.date, body.status, body.source, body.evidence_url, body.notes,
-                               user["email"], now(), eid))
-    audit(user, "update", "event", eid, f"{e['date']}->{body.date} {body.status}")
-    return {"ok": True}
-
-@app.delete("/api/events/{eid}")
-def del_event(eid: int, user=Depends(require("admin", "editor"))):
-    db.run("DELETE FROM events WHERE id=?", (eid,))
-    audit(user, "delete", "event", eid)
-    return {"ok": True}
 
 # ---------------- Histórico / benchmarks ----------------
 @app.get("/api/history")
@@ -382,7 +251,6 @@ def del_history(hid: int, user=Depends(require("admin"))):
 
 @app.post("/api/history/import")
 async def import_history(file: UploadFile = File(...), user=Depends(require("admin", "editor"))):
-    """CSV (; ou ,): area;company;product_name;molecule;product_type;registration_date;launch_date;confirmed;source"""
     raw = (await file.read())[:1_000_000]
     text = raw.decode("utf-8-sig", errors="replace")
     sep = ";" if text.count(";") > text.count(",") else ","
@@ -402,34 +270,17 @@ async def import_history(file: UploadFile = File(...), user=Depends(require("adm
 def benchmarks(user=Depends(current_user)):
     return engine.benchmark_table()
 
-# ---------------- PPT de molécula cadastrada ----------------
-@app.get("/api/molecules/{mid}/ppt")
-def ppt(mid: int, include_inactive: bool = False, user=Depends(current_user)):
-    from .pptgen import build_ppt
-    t = engine.molecule_timeline(mid)
-    if not t:
-        raise HTTPException(404, "Molécula não encontrada")
-    buf = build_ppt(t, include_inactive=include_inactive)
-    safe = re.sub(r"[^A-Za-z0-9_-]", "_", engine.norm(t["molecule"]["name"]))
-    audit(user, "export_ppt", "molecule", mid)
-    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                             headers={"Content-Disposition": f'attachment; filename="Timeline_{safe}.pptx"'})
-
-# ---------------- Crie Manualmente (nada é salvo no banco) ----------------
-MANUAL_CHAIN = ["importacao", "submissao", "deferimento", "lancamento_min", "lancamento"]
-
+# ---------------- Montagem da timeline a partir das linhas ----------------
 def _ml(iso):
     return f"{iso[5:7]}/{iso[:4]}"
 
-def _manual_timeline(body: ManualIn):
-    problems, products = [], []
-    hist = engine._history_rows() if body.auto_estimate else None
-    for i, r in enumerate(body.rows):
-        name = f"Linha {i + 1} ({r.company.strip()})"
-        ds = {k: v for k, v in r.dates.items()}
+def _row_problems(rows):
+    problems = []
+    for i, r in enumerate(rows):
+        ds = r.dates
         if not ds:
-            problems.append(f"{name}: informe pelo menos uma data.")
             continue
+        name = f"Linha {i + 1} ({r.company.strip()})"
         present = [k for k in MANUAL_CHAIN if k in ds]
         for a, b in zip(present, present[1:]):
             if ds[b].date < ds[a].date:
@@ -438,6 +289,19 @@ def _manual_timeline(body: ManualIn):
             problems.append(f"{name}: BQV ({_ml(ds['bqv'].date)}) está antes da 1ª importação ({_ml(ds['importacao'].date)}).")
         if "bqv" in ds and "deferimento" in ds and ds["bqv"].date > ds["deferimento"].date:
             problems.append(f"{name}: BQV ({_ml(ds['bqv'].date)}) está depois do deferimento ({_ml(ds['deferimento'].date)}).")
+    return problems
+
+def _build_timeline(body: ManualIn):
+    problems = _row_problems(body.rows)
+    filled = [(i, r) for i, r in enumerate(body.rows) if r.dates]
+    if not filled:
+        problems.append("Informe pelo menos uma data em alguma linha.")
+    if problems:
+        raise HTTPException(400, " | ".join(problems[:15]))
+    hist = engine._history_rows() if body.auto_estimate else None
+    products = []
+    for i, r in filled:
+        ds = r.dates
         p = {"id": i + 1, "company": r.company.strip(), "brand": r.brand.strip(), "product_type": r.product_type,
              "priority": r.priority, "label": r.label.strip(), "presentations": r.presentations.strip(), "grp": r.grp,
              "is_libbs": int(r.is_libbs), "active": 1, "sort_order": i}
@@ -446,7 +310,7 @@ def _manual_timeline(body: ManualIn):
             evs = [{"event_type": k, "date": v.date, "status": status(k), "source": "Manual"}
                    for k, v in ds.items() if k != "lancamento_min"]
             item = engine.compute_product(p, evs, body.area, hist)
-            if "lancamento_min" in ds:  # o que foi digitado sempre vale mais que o calculado
+            if "lancamento_min" in ds:  # o que foi digitado vale mais que o calculado
                 item["points"] = [pt for pt in item["points"] if pt["type"] != "lancamento_min"]
                 item["points"].append({"type": "lancamento_min", "date": ds["lancamento_min"].date,
                                        "status": status("lancamento_min"), "origin": "cadastro", "source": "Manual"})
@@ -456,26 +320,146 @@ def _manual_timeline(body: ManualIn):
                           for k, v in ds.items()), key=lambda x: x["date"])
             item = {"product": p, "points": pts, "benchmark": None, "intervals": {}, "indeferido": False}
         products.append(item)
-    if problems:
-        raise HTTPException(400, " | ".join(problems[:15]))
     return {"molecule": {"name": body.title.strip(), "area": body.area}, "products": products}
+
+def _ppt_response(body: ManualIn, user, detail):
+    from .pptgen import build_ppt
+    t = _build_timeline(body)
+    buf = build_ppt(t, include_inactive=True, premissas=body.include_premissas)
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", engine.norm(body.title)) or "Timeline"
+    audit(user, "export_ppt", "timeline", None, detail)
+    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                             headers={"Content-Disposition": f'attachment; filename="Timeline_{safe}.pptx"'})
 
 @app.post("/api/manual/preview")
 def manual_preview(body: ManualIn, user=Depends(current_user)):
     from .pptgen import ordered
-    t = _manual_timeline(body)
+    t = _build_timeline(body)
     t["products"] = ordered(t["products"], True)
     return t
 
 @app.post("/api/manual/ppt")
 def manual_ppt(body: ManualIn, user=Depends(current_user)):
-    from .pptgen import build_ppt
-    t = _manual_timeline(body)
-    buf = build_ppt(t, include_inactive=True, premissas=body.include_premissas)
-    safe = re.sub(r"[^A-Za-z0-9_-]", "_", engine.norm(body.title)) or "Manual"
-    audit(user, "export_ppt_manual", "manual", None, f"{body.title} ({len(body.rows)} linhas)")
-    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                             headers={"Content-Disposition": f'attachment; filename="Timeline_{safe}_manual.pptx"'})
+    return _ppt_response(body, user, f"{body.title} (não salva)")
+
+# ---------------- Timelines salvas (visíveis para toda a equipe) ----------------
+SUMMARY_COLS = "id,title,area,version,created_by,created_at,updated_by,updated_at"
+
+def _get_tl(tid):
+    t = db.one("SELECT * FROM saved_timelines WHERE id=?", (tid,))
+    if not t:
+        raise HTTPException(404, "Timeline não encontrada (pode ter sido excluída)")
+    return t
+
+def _tl_out(t):
+    rows = json.loads(t["rows_json"])
+    out = {k: t[k] for k in SUMMARY_COLS.split(",")}
+    out.update(auto_estimate=bool(t["auto_estimate"]), include_premissas=bool(t["include_premissas"]), rows=rows)
+    return out
+
+def _tl_values(body: ManualIn):
+    problems = _row_problems(body.rows)
+    if problems:
+        raise HTTPException(400, " | ".join(problems[:15]))
+    return (body.title.strip(), body.area, int(body.auto_estimate), int(body.include_premissas),
+            json.dumps([r.model_dump() for r in body.rows], ensure_ascii=False))
+
+@app.get("/api/timelines")
+def list_timelines(user=Depends(current_user)):
+    out = []
+    for t in db.all_(f"SELECT {SUMMARY_COLS}, rows_json FROM saved_timelines ORDER BY updated_at DESC"):
+        rows = json.loads(t.pop("rows_json"))
+        t["row_count"] = len(rows)
+        t["companies"] = [r["company"] for r in rows][:6]
+        out.append(t)
+    return out
+
+@app.get("/api/timelines/{tid}")
+def get_timeline(tid: int, user=Depends(current_user)):
+    return _tl_out(_get_tl(tid))
+
+@app.post("/api/timelines")
+def create_timeline(body: TimelineIn, user=Depends(require("admin", "editor"))):
+    vals = _tl_values(body)
+    ts = now()
+    tid = db.run("""INSERT INTO saved_timelines(title,area,auto_estimate,include_premissas,rows_json,version,
+                    created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,?,1,?,?,?,?) RETURNING id""",
+                 vals + (user["name"], ts, user["name"], ts))
+    audit(user, "create", "timeline", tid, vals[0])
+    return {k: v for k, v in _tl_out(_get_tl(tid)).items() if k != "rows"}
+
+@app.put("/api/timelines/{tid}")
+def update_timeline(tid: int, body: TimelineIn, user=Depends(require("admin", "editor"))):
+    cur = _get_tl(tid)
+    if body.version is not None and body.version != cur["version"]:
+        raise HTTPException(409, f"Esta timeline foi alterada por {cur['updated_by']} depois que você abriu. "
+                                 "Copie o que precisar, volte para a lista e abra de novo antes de salvar.")
+    vals = _tl_values(body)
+    n = db.run("""UPDATE saved_timelines SET title=?,area=?,auto_estimate=?,include_premissas=?,rows_json=?,
+                  version=version+1,updated_by=?,updated_at=? WHERE id=? AND version=?""",
+               vals + (user["name"], now(), tid, cur["version"]))
+    if not n:
+        raise HTTPException(409, "Outra pessoa salvou esta timeline ao mesmo tempo. Abra de novo antes de salvar.")
+    audit(user, "update", "timeline", tid, vals[0])
+    return {k: v for k, v in _tl_out(_get_tl(tid)).items() if k != "rows"}
+
+@app.post("/api/timelines/{tid}/duplicate")
+def duplicate_timeline(tid: int, user=Depends(require("admin", "editor"))):
+    t = _get_tl(tid)
+    title = (t["title"][:70] + " (cópia)")
+    ts = now()
+    nid = db.run("""INSERT INTO saved_timelines(title,area,auto_estimate,include_premissas,rows_json,version,
+                    created_by,created_at,updated_by,updated_at) VALUES(?,?,?,?,?,1,?,?,?,?) RETURNING id""",
+                 (title, t["area"], t["auto_estimate"], t["include_premissas"], t["rows_json"], user["name"], ts, user["name"], ts))
+    audit(user, "duplicate", "timeline", nid, f"de {tid}")
+    return {"id": nid, "title": title}
+
+@app.delete("/api/timelines/{tid}")
+def delete_timeline(tid: int, user=Depends(require("admin", "editor"))):
+    t = _get_tl(tid)
+    db.run("DELETE FROM saved_timelines WHERE id=?", (tid,))
+    audit(user, "delete", "timeline", tid, t["title"])
+    return {"ok": True}
+
+@app.get("/api/timelines/{tid}/ppt")
+def timeline_ppt(tid: int, user=Depends(current_user)):
+    t = _tl_out(_get_tl(tid))
+    body = ManualIn(title=t["title"], area=t["area"], auto_estimate=t["auto_estimate"],
+                    include_premissas=t["include_premissas"], rows=t["rows"])
+    return _ppt_response(body, user, f"{t['title']} (id {tid})")
+
+# ---------------- Migração única: moléculas antigas -> timelines salvas ----------------
+def _migrate_molecules():
+    """Converte as moléculas da antiga aba Timelines em timelines salvas. Roda uma única vez."""
+    if db.one("SELECT key FROM app_settings WHERE key='migrated_molecules'"):
+        return
+    for m in db.all_("SELECT * FROM molecules ORDER BY id"):
+        prods = db.all_("SELECT * FROM products WHERE molecule_id=? AND active=1", (m["id"],))
+        evs = db.all_("""SELECT e.* FROM events e JOIN products p ON p.id=e.product_id
+                         WHERE p.molecule_id=? ORDER BY e.date, e.id""", (m["id"],))
+        by = {}
+        for e in evs:
+            by.setdefault(e["product_id"], []).append(e)
+        key = lambda p: (1 if p["is_libbs"] else (0 if p["grp"] == "Atual" else 2), p["sort_order"], p["id"])
+        rows = []
+        for p in sorted(prods, key=key):
+            pe = by.get(p["id"], [])
+            if any(e["event_type"] == "indeferimento" for e in pe):
+                continue
+            dates = {}
+            for e in pe:
+                if e["event_type"] in MANUAL_LABEL and e["event_type"] not in dates:
+                    dates[e["event_type"]] = {"date": e["date"][:7], "estimated": e["status"] == "Estimado"}
+            rows.append({"company": p["company"], "brand": p["brand"] or "", "product_type": p["product_type"],
+                         "priority": p["priority"], "label": p["label"] or "", "presentations": p["presentations"] or "",
+                         "grp": p["grp"], "is_libbs": bool(p["is_libbs"]), "dates": dates})
+        if rows:
+            ts = now()
+            db.run("""INSERT INTO saved_timelines(title,area,auto_estimate,include_premissas,rows_json,version,
+                      created_by,created_at,updated_by,updated_at) VALUES(?,?,1,1,?,1,?,?,?,?)""",
+                   (m["name"][:80], m["area"], json.dumps(rows[:config.MAX_TIMELINE_ROWS], ensure_ascii=False),
+                    "Migração automática", ts, "Migração automática", ts))
+    db.run("INSERT INTO app_settings(key,value) VALUES('migrated_molecules',?)", (now(),))
 
 @app.get("/api/audit")
 def audit_list(user=Depends(require("admin"))):

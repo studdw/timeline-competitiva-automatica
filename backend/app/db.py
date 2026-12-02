@@ -1,7 +1,4 @@
-"""Camada de banco: SQLite local/testes e Postgres (Neon) em produção.
-
-Desempenho: em Postgres usa um POOL de conexões reaproveitadas (evita abrir conexão nova a cada consulta).
-"""
+"""Camada de banco: SQLite local/testes e Postgres (Neon) em produção, com pool de conexões."""
 import sqlite3
 from contextlib import contextmanager
 from . import config
@@ -12,7 +9,8 @@ PK = "SERIAL PRIMARY KEY" if IS_PG else "INTEGER PRIMARY KEY AUTOINCREMENT"
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS users(
   id {PK}, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, password_hash TEXT NOT NULL,
-  role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+  role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL,
+  token_version INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS companies(
   id {PK}, name TEXT UNIQUE NOT NULL, aliases TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS molecules(
@@ -33,12 +31,19 @@ CREATE TABLE IF NOT EXISTS launch_history(
   product_type TEXT NOT NULL, registration_date TEXT NOT NULL, launch_date TEXT NOT NULL,
   confirmed INTEGER NOT NULL DEFAULT 0, include INTEGER NOT NULL DEFAULT 1, source TEXT DEFAULT '',
   notes TEXT DEFAULT '', updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS saved_timelines(
+  id {PK}, title TEXT NOT NULL, area TEXT NOT NULL, auto_estimate INTEGER NOT NULL DEFAULT 0,
+  include_premissas INTEGER NOT NULL DEFAULT 1, rows_json TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS app_settings(
+  key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit_log(
   id {PK}, at TEXT NOT NULL, user_email TEXT NOT NULL, action TEXT NOT NULL, entity TEXT NOT NULL,
   entity_id INTEGER, detail TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS ix_products_molecule ON products(molecule_id);
 CREATE INDEX IF NOT EXISTS ix_events_product ON events(product_id);
 CREATE INDEX IF NOT EXISTS ix_history_area ON launch_history(area);
+CREATE INDEX IF NOT EXISTS ix_timelines_updated ON saved_timelines(updated_at);
 """
 
 _pool = None
@@ -96,7 +101,17 @@ def run(sql, params=()):
             return cur.fetchone()["id"]
         return cur.rowcount
 
+def _add_column(con, table, col, ddl):
+    """Adiciona coluna em bancos já existentes (deploys anteriores) sem perder dados."""
+    if IS_PG:
+        con.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {ddl}")
+    else:
+        cols = [r["name"] for r in con.execute(f"PRAGMA table_info({table})").fetchall()]
+        if col not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
 def init():
     with tx() as con:
         for stmt in [s for s in SCHEMA.split(";") if s.strip()]:
             con.execute(stmt)
+        _add_column(con, "users", "token_version", "INTEGER NOT NULL DEFAULT 0")
