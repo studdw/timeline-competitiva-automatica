@@ -24,7 +24,7 @@ MIN_AMOSTRA_AREA = 3
 JANELA_HIST_MAX_MESES = 60
 MAX_TIMELINE_ROWS = 30
 
-AREAS = ["Cardiometabólica", "SNC", "Dermatologia"]
+AREAS = ["Cardiometabólica", "SNC", "Dermatologia", "Ginecologia"]
 TIPOS_PRODUTO = ["Genérico", "Similar", "Clone", "Novo", "Inovador", "Biológico"]
 PRIORIDADES = ["Ordinária", "Prioritária"]
 GRUPOS = ["Atual", "Próximos"]

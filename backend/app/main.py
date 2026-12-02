@@ -55,7 +55,7 @@ def audit(user, action, entity, eid=None, detail=""):
 
 # ---------------- Schemas ----------------
 Txt = lambda n: Field(default="", max_length=n)
-AreaT = Literal["Cardiometabólica", "SNC", "Dermatologia"]
+AreaT = Literal["Cardiometabólica", "SNC", "Dermatologia", "Ginecologia"]
 TipoT = Literal["Genérico", "Similar", "Clone", "Novo", "Inovador", "Biológico"]
 
 def check_date(v):
