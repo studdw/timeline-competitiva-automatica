@@ -98,7 +98,7 @@ const allOpt = (label, list) => [{ v: "", l: label }, ...list.map((x) => ({ v: x
 
 function Logo() {
   const [ok, setOk] = useState(true);
-  return ok ? <img src="/logo-libbs.svg" alt="Libbs" className="logo" onError={() => setOk(false)} />
+  return ok ? <img src="/logo-libbs.png" alt="Libbs" className="logo" onError={() => setOk(false)} />
     : <span className="logo-text" aria-label="Libbs">libbs</span>;
 }
 

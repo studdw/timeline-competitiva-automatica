@@ -210,12 +210,11 @@ td.center input{display:block;margin:0 auto}
 .tile:hover{transform:translateY(-2px);box-shadow:var(--shadow-2);border-color:color-mix(in srgb,var(--brand-2) 45%,var(--bd))}
 .tile .arrow{margin-top:auto;color:var(--brand-2);font-size:12px;font-weight:600;opacity:0;transform:translateX(-4px);transition:all var(--fast)}
 .tile:hover .arrow,.tile:focus-within .arrow{opacity:1;transform:none}
-/* Cartão de timeline: sem "pulo"; borda verde à esquerda + fundo suave */
-.tl-card{padding:0;gap:0;position:relative;overflow:hidden}
-.tl-card::before{content:"";position:absolute;inset:0 auto 0 0;width:4px;background:var(--brand-2);transform:scaleY(0);transform-origin:center;transition:transform var(--med) var(--ease)}
-.tl-card:hover,.tl-card:focus-within{transform:none;border-color:color-mix(in srgb,var(--brand-2) 55%,var(--bd));
-  background:color-mix(in srgb,var(--brand-soft) 45%,var(--surface));box-shadow:var(--shadow-2)}
-.tl-card:hover::before,.tl-card:focus-within::before{transform:scaleY(1)}
+/* Cartão de timeline: cresce um pouco ao passar o mouse (sem verde) */
+.tl-card{padding:0;gap:0;position:relative;overflow:hidden;will-change:transform;
+  transition:transform .2s var(--ease),box-shadow .2s var(--ease),border-color .2s var(--ease)}
+.tl-card:hover,.tl-card:focus-within{transform:scale(1.025);box-shadow:var(--shadow-2);
+  border-color:color-mix(in srgb,var(--mu) 30%,var(--bd));background:var(--surface);z-index:1}
 .tl-open{all:unset;box-sizing:border-box;display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:16px 16px 12px 18px;width:100%;cursor:pointer;flex:1}
 .tl-open b{overflow-wrap:anywhere}
 .tl-open .arrow{margin-top:4px}
