@@ -1,6 +1,6 @@
-import csv, io, json, re
+import csv, io, json, logging, re
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Literal, Dict, List
 from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field, field_validator
 from . import config, db, engine, security
 from .security import require, current_user
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("timeline")
 now = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 @asynccontextmanager
@@ -21,6 +23,7 @@ async def lifespan(_app):
         seed.seed_if_empty()
     _migrate_molecules()
     _migrate_base()
+    _purge_trash()
     engine.invalidate()
     yield
     db.close()
@@ -39,16 +42,18 @@ async def security_and_cache(request: Request, call_next):
         return JSONResponse({"detail": "Payload muito grande"}, status_code=413)
     resp = await call_next(request)
     if request.method in ("POST", "PUT", "DELETE") and resp.status_code < 400 \
-            and request.url.path.startswith(("/api/base", "/api/companies")):
-        engine.invalidate()  # só a base e as empresas mudam os cálculos
+            and request.url.path.startswith(("/api/base", "/api/companies", "/api/trash")):
+        engine.invalidate()  # base, empresas e lixeira mudam os cálculos
     resp.headers.update({"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
                          "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
                          "Strict-Transport-Security": "max-age=31536000; includeSubDomains"})
     return resp
 
 @app.exception_handler(Exception)
-async def unhandled(request, exc):
-    return JSONResponse({"detail": "Erro interno"}, status_code=500)
+async def unhandled(request: Request, exc: Exception):
+    # Detalhe completo vai para os Logs do Render; o usuário vê só uma mensagem genérica
+    log.error("Erro interno em %s %s", request.method, request.url.path, exc_info=exc)
+    return JSONResponse({"detail": "Erro interno. Se continuar, avise o administrador."}, status_code=500)
 
 def audit(user, action, entity, eid=None, detail=""):
     db.run("INSERT INTO audit_log(at,user_email,action,entity,entity_id,detail) VALUES(?,?,?,?,?,?)",
@@ -60,23 +65,37 @@ AreaT = Literal[tuple(config.AREAS)]
 TipoT = Literal[tuple(config.TIPOS_PRODUTO)]
 FormaT = Literal[tuple(config.FORMAS)]
 PrioT = Literal["Ordinária", "Prioritária"]
+RoleT = Literal["admin", "editor", "leitor"]
 EtapaT = Literal["importacao", "bqv", "submissao", "deferimento", "lancamento"]
 
 def check_date(v):
     try:
         dt = date.fromisoformat(v)
     except Exception:
-        raise ValueError("Data inválida (use AAAA-MM-DD)")
+        raise ValueError("Data inválida (use AAAA-MM-DD, AAAA-MM ou MM/AAAA)")
     if not (2000 <= dt.year <= 2040):
         raise ValueError("Data fora do intervalo 2000–2040")
     return v
+
+def parse_date_text(v):
+    """Aceita AAAA-MM-DD, AAAA-MM, MM/AAAA e DD/MM/AAAA."""
+    v = (v or "").strip()
+    m = re.fullmatch(r"(\d{1,2})/(\d{4})", v)
+    if m:
+        v = f"{m.group(2)}-{int(m.group(1)):02d}-01"
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", v)
+    if m:
+        v = f"{m.group(3)}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+    if re.fullmatch(r"\d{4}-\d{2}", v):
+        v += "-01"
+    return check_date(v)
 
 class LoginIn(BaseModel):
     email: str = Field(max_length=120); password: str = Field(max_length=200); remember: bool = False
 
 class UserIn(BaseModel):
     email: str = Field(max_length=120); name: str = Field(min_length=2, max_length=120)
-    password: str = Field(max_length=200); role: Literal["admin", "editor", "leitor"]
+    password: str = Field(max_length=200); role: RoleT
     @field_validator("email")
     @classmethod
     def dom(cls, v):
@@ -85,24 +104,25 @@ class UserIn(BaseModel):
             raise ValueError(f"Use um e-mail @{config.ALLOWED_EMAIL_DOMAIN}")
         return v
 
+class UserUpdateIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120); role: RoleT
+
 class PasswordIn(BaseModel):
     current: str = Field(max_length=200); new: str = Field(max_length=200)
+
+class ResetPasswordIn(BaseModel):
+    new: str = Field(max_length=200)
 
 class CompanyIn(BaseModel):
     name: str = Field(min_length=2, max_length=80); aliases: str = Txt(300)
 
 class DateIn(BaseModel):
-    """Data de uma etapa. Aceita AAAA-MM-DD ou AAAA-MM (vira dia 01)."""
     date: str; estimated: bool = False
     @field_validator("date")
     @classmethod
     def vdate(cls, v):
-        v = v.strip()
-        if re.fullmatch(r"\d{4}-\d{2}", v):
-            v += "-01"
-        return check_date(v)
+        return parse_date_text(v)
 
-# ---- Base de dados (produtos pesquisados) ----
 class BaseIn(BaseModel):
     area: AreaT; company: str = Field(min_length=2, max_length=80)
     product_name: str = Txt(120); molecule: str = Field(min_length=2, max_length=120)
@@ -111,7 +131,6 @@ class BaseIn(BaseModel):
     confirmed: bool = False; include: bool = True
     source: str = Txt(200); notes: str = Txt(500)
 
-# ---- Timelines (linhas digitadas) ----
 ManualEv = Literal["importacao", "bqv", "submissao", "deferimento", "lancamento_min", "lancamento"]
 LABEL = {"importacao": "1ª importação", "bqv": "BQV", "submissao": "submissão", "deferimento": "deferimento",
          "lancamento_min": "lançamento mínimo", "lancamento": "lançamento"}
@@ -130,7 +149,7 @@ class ManualIn(BaseModel):
     rows: List[ManualRow] = Field(min_length=1, max_length=config.MAX_TIMELINE_ROWS)
 
 class TimelineIn(ManualIn):
-    version: Optional[int] = None  # controle de edição simultânea
+    version: Optional[int] = None
 
 class RowToBaseIn(BaseModel):
     area: AreaT; molecule: str = Field(min_length=2, max_length=120); row: ManualRow
@@ -139,7 +158,6 @@ def _ml(iso):
     return f"{iso[5:7]}/{iso[:4]}"
 
 def order_problems(ds, name):
-    """Confere a ordem das etapas: importação ≤ submissão ≤ deferimento ≤ lançamento; BQV entre importação e deferimento."""
     out = []
     present = [k for k in CHAIN if k in ds]
     for a, b in zip(present, present[1:]):
@@ -151,10 +169,20 @@ def order_problems(ds, name):
         out.append(f"{name}: BQV ({_ml(ds['bqv'].date)}) está depois do deferimento ({_ml(ds['deferimento'].date)}).")
     return out
 
+def future_warnings(rows):
+    """Datas marcadas como reais, mas no futuro: só avisa, não bloqueia."""
+    today = date.today().isoformat(); out = []
+    for i, r in enumerate(rows):
+        for k, v in r.dates.items():
+            if not v.estimated and v.date > today:
+                out.append(f"Linha {i + 1} ({r.company.strip()}): {LABEL[k]} em {_ml(v.date)} está marcada como real, "
+                           "mas é uma data futura. Marque \"Estimado\" se for previsão.")
+    return out
+
 # ---------------- Auth ----------------
 @app.post("/api/auth/login")
 def login(body: LoginIn, request: Request):
-    key = f"{body.email.lower()}|{security.client_ip(request)}"
+    key = f"{body.email.strip().lower()}|{security.client_ip(request)}"
     security.check_rate(key)
     u = db.one("SELECT * FROM users WHERE email=?", (body.email.strip().lower(),))
     if not u or not u["active"] or not security.verify_password(body.password, u["password_hash"]):
@@ -162,7 +190,8 @@ def login(body: LoginIn, request: Request):
         raise HTTPException(401, "E-mail ou senha inválidos")
     security.clear_fails(key)
     return {"token": security.create_token(u, body.remember),
-            "user": {"id": u["id"], "name": u["name"], "email": u["email"], "role": u["role"]}}
+            "user": {"id": u["id"], "name": u["name"], "email": u["email"], "role": u["role"],
+                     "must_change_password": bool(u["must_change_password"])}}
 
 @app.get("/api/auth/me")
 def me(user=Depends(current_user)):
@@ -176,7 +205,7 @@ def change_password(body: PasswordIn, user=Depends(current_user)):
     if body.current == body.new:
         raise HTTPException(400, "A nova senha precisa ser diferente da atual")
     security.validate_password_policy(body.new)
-    db.run("UPDATE users SET password_hash=?, token_version=token_version+1 WHERE id=?",
+    db.run("UPDATE users SET password_hash=?, token_version=token_version+1, must_change_password=0 WHERE id=?",
            (security.hash_password(body.new), user["id"]))
     audit(user, "password", "user", user["id"])
     fresh = db.one("SELECT * FROM users WHERE id=?", (user["id"],))
@@ -188,19 +217,31 @@ def logout_all(user=Depends(current_user)):
     audit(user, "logout_all", "user", user["id"])
     return {"ok": True}
 
+# ---------------- Usuários (admin) ----------------
 @app.get("/api/users")
 def list_users(user=Depends(require("admin"))):
-    return db.all_("SELECT id,email,name,role,active,created_at FROM users ORDER BY name")
+    return db.all_("SELECT id,email,name,role,active,created_at,must_change_password FROM users ORDER BY name")
 
 @app.post("/api/users")
 def create_user(body: UserIn, user=Depends(require("admin"))):
     security.validate_password_policy(body.password)
     if db.one("SELECT id FROM users WHERE email=?", (body.email,)):
         raise HTTPException(409, "E-mail já cadastrado")
-    uid = db.run("INSERT INTO users(email,name,password_hash,role,active,created_at) VALUES(?,?,?,?,1,?) RETURNING id",
-                 (body.email, body.name, security.hash_password(body.password), body.role, now()))
+    uid = db.run("""INSERT INTO users(email,name,password_hash,role,active,created_at,must_change_password)
+                    VALUES(?,?,?,?,1,?,1) RETURNING id""",
+                 (body.email, body.name.strip(), security.hash_password(body.password), body.role, now()))
     audit(user, "create", "user", uid, body.email)
     return {"id": uid}
+
+@app.put("/api/users/{uid}")
+def update_user(uid: int, body: UserUpdateIn, user=Depends(require("admin"))):
+    if uid == user["id"] and body.role != "admin":
+        raise HTTPException(400, "Você não pode tirar o seu próprio perfil de administrador")
+    n = db.run("UPDATE users SET name=?, role=? WHERE id=?", (body.name.strip(), body.role, uid))
+    if not n:
+        raise HTTPException(404, "Usuário não encontrado")
+    audit(user, "role", "user", uid, f"{body.name} / {body.role}")
+    return {"ok": True}
 
 @app.put("/api/users/{uid}/active")
 def toggle_user(uid: int, active: bool, user=Depends(require("admin"))):
@@ -210,12 +251,26 @@ def toggle_user(uid: int, active: bool, user=Depends(require("admin"))):
     audit(user, "active" if active else "deactivate", "user", uid)
     return {"ok": True}
 
+@app.put("/api/users/{uid}/password")
+def reset_user_password(uid: int, body: ResetPasswordIn, user=Depends(require("admin"))):
+    """Senha temporária para quem esqueceu: desconecta a pessoa e exige troca no próximo acesso."""
+    if uid == user["id"]:
+        raise HTTPException(400, "Para trocar a sua própria senha use Conta → Alterar senha")
+    target = db.one("SELECT id, email FROM users WHERE id=?", (uid,))
+    if not target:
+        raise HTTPException(404, "Usuário não encontrado")
+    security.validate_password_policy(body.new)
+    db.run("UPDATE users SET password_hash=?, token_version=token_version+1, must_change_password=1 WHERE id=?",
+           (security.hash_password(body.new), uid))
+    audit(user, "reset_password", "user", uid, target["email"])
+    return {"ok": True}
+
 # ---------------- Metadados e empresas ----------------
 @app.get("/api/meta")
 def meta(user=Depends(current_user)):
     return {"areas": config.AREAS, "tipos": config.TIPOS_PRODUTO, "formas": config.FORMAS,
             "prioridades": config.PRIORIDADES, "grupos": config.GRUPOS, "max_rows": config.MAX_TIMELINE_ROWS,
-            "janela_max": config.JANELA_HIST_MAX_MESES,
+            "janela_max": config.JANELA_HIST_MAX_MESES, "trash_days": config.TRASH_DAYS,
             "regras": {"dias_por_mes": config.DIAS_POR_MES, "meses_analise_anvisa": config.MESES_ANALISE_ANVISA}}
 
 @app.get("/api/companies")
@@ -237,15 +292,36 @@ def _company_ok(name):
     return c
 
 # ---------------- Base de dados ----------------
-def _base_values(body: BaseIn, user):
+def base_key(area, company, molecule, product_name):
+    """Um produto é único por área + empresa + molécula + produto."""
+    return (area, engine.norm(engine.canonical_company(company)), engine.norm(molecule), engine.norm(product_name))
+
+def find_base(key, ignore_id=None):
+    for x in engine.base_rows():
+        if x["id"] != ignore_id and base_key(x["area"], x["company"], x["molecule"], x["product_name"]) == key:
+            return x
+    return None
+
+def _write_base(body: BaseIn, user, bid=None):
     problems = order_problems(body.dates, body.product_name or body.molecule)
     if problems:
         raise HTTPException(400, " | ".join(problems))
     comp = _company_ok(body.company)
-    dates = {k: v.model_dump() for k, v in body.dates.items()}
-    return (body.area, comp, body.product_name.strip(), body.molecule.strip(), body.product_type, body.form,
-            body.priority, json.dumps(dates, ensure_ascii=False), int(body.confirmed), int(body.include),
-            body.source.strip(), body.notes.strip(), user["name"], now())
+    dates = json.dumps({k: v.model_dump() for k, v in body.dates.items()}, ensure_ascii=False)
+    v = (body.area, comp, body.product_name.strip(), body.molecule.strip(), body.product_type, body.form, body.priority,
+         dates, int(body.confirmed), int(body.include), body.source.strip(), body.notes.strip(), user["name"], now())
+    if bid:
+        n = db.run("""UPDATE market_products SET area=?,company=?,product_name=?,molecule=?,product_type=?,form=?,priority=?,
+                      dates_json=?,confirmed=?,include=?,source=?,notes=?,updated_by=?,updated_at=?
+                      WHERE id=? AND deleted_at IS NULL""", v + (bid,))
+        if not n:
+            raise HTTPException(404, "Produto não encontrado na base")
+        return bid
+    return db.run("""INSERT INTO market_products(area,company,product_name,molecule,product_type,form,priority,dates_json,
+                     confirmed,include,source,notes,updated_by,updated_at,created_by)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""", v + (user["name"],))
+
+DUP_MSG = "Este produto já está na base (mesma área, empresa, molécula e produto). Use \"editar\" na linha existente."
 
 @app.get("/api/base")
 def list_base(area: Optional[str] = None, user=Depends(current_user)):
@@ -254,73 +330,63 @@ def list_base(area: Optional[str] = None, user=Depends(current_user)):
 
 @app.post("/api/base")
 def add_base(body: BaseIn, user=Depends(require("admin", "editor"))):
-    v = _base_values(body, user)
-    bid = db.run("""INSERT INTO market_products(area,company,product_name,molecule,product_type,form,priority,dates_json,
-                    confirmed,include,source,notes,updated_by,updated_at,created_by)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id""", v + (user["name"],))
-    audit(user, "create", "base", bid, f"{v[1]} {v[3]}")
+    if find_base(base_key(body.area, body.company, body.molecule, body.product_name)):
+        raise HTTPException(409, DUP_MSG)
+    bid = _write_base(body, user)
+    audit(user, "create", "base", bid, f"{body.company} {body.molecule}")
     return {"id": bid}
 
 @app.put("/api/base/{bid}")
 def upd_base(bid: int, body: BaseIn, user=Depends(require("admin", "editor"))):
-    v = _base_values(body, user)
-    n = db.run("""UPDATE market_products SET area=?,company=?,product_name=?,molecule=?,product_type=?,form=?,priority=?,
-                  dates_json=?,confirmed=?,include=?,source=?,notes=?,updated_by=?,updated_at=? WHERE id=?""", v + (bid,))
-    if not n:
-        raise HTTPException(404, "Produto não encontrado na base")
-    audit(user, "update", "base", bid, f"{v[1]} {v[3]}")
+    if find_base(base_key(body.area, body.company, body.molecule, body.product_name), ignore_id=bid):
+        raise HTTPException(409, DUP_MSG)
+    _write_base(body, user, bid)
+    audit(user, "update", "base", bid, f"{body.company} {body.molecule}")
     return {"ok": True}
 
 @app.put("/api/base/{bid}/flags")
 def base_flags(bid: int, confirmed: bool, include: bool, user=Depends(require("admin", "editor"))):
-    db.run("UPDATE market_products SET confirmed=?, include=?, updated_by=?, updated_at=? WHERE id=?",
+    db.run("UPDATE market_products SET confirmed=?, include=?, updated_by=?, updated_at=? WHERE id=? AND deleted_at IS NULL",
            (int(confirmed), int(include), user["name"], now(), bid))
     audit(user, "flags", "base", bid, f"confirmed={confirmed} include={include}")
     return {"ok": True}
 
 @app.delete("/api/base/{bid}")
 def del_base(bid: int, user=Depends(require("admin", "editor"))):
-    db.run("DELETE FROM market_products WHERE id=?", (bid,))
+    n = db.run("UPDATE market_products SET deleted_at=?, deleted_by=? WHERE id=? AND deleted_at IS NULL", (now(), user["name"], bid))
+    if not n:
+        raise HTTPException(404, "Produto não encontrado na base")
     audit(user, "delete", "base", bid)
     return {"ok": True}
 
 @app.post("/api/base/from-timeline")
 def base_from_timeline(body: RowToBaseIn, user=Depends(require("admin", "editor"))):
-    """Salva uma linha da timeline na base. Se o produto já existe (área + empresa + molécula + produto), atualiza as datas."""
+    """Salva uma linha da timeline na base. Se o produto já existe, só atualiza as datas."""
     r = body.row
     comp = _company_ok(r.company)
-    dates = {k: v for k, v in r.dates.items() if k != "lancamento_min"}
-    found = None
-    for x in engine.base_rows():
-        if x["area"] == body.area and engine.norm(x["company"]) == engine.norm(comp) \
-                and engine.norm(x["molecule"]) == engine.norm(body.molecule) \
-                and engine.norm(x["product_name"]) == engine.norm(r.brand):
-            found = x
-            break
-    merged = {**(found["dates"] if found else {}), **{k: v.model_dump() for k, v in dates.items()}}
+    found = find_base(base_key(body.area, comp, body.molecule, r.brand))
+    dates = {k: v.model_dump() for k, v in r.dates.items() if k != "lancamento_min"}
+    merged = {**(found["dates"] if found else {}), **dates}
     base = BaseIn(area=body.area, company=comp, product_name=r.brand, molecule=body.molecule, product_type=r.product_type,
-                  form=r.form, priority=r.priority, dates=merged,
-                  confirmed=bool(found and found["confirmed"]), include=True if not found else bool(found["include"]),
-                  source=(found or {}).get("source", "") or "Timeline", notes=(found or {}).get("notes", ""))
-    if found:
-        upd_base(found["id"], base, user)
-        engine.invalidate()
-        return {"id": found["id"], "updated": True}
-    res = add_base(base, user)
+                  form=r.form if (r.form != "Não informada" or not found) else found["form"], priority=r.priority,
+                  dates=merged, confirmed=bool(found and found["confirmed"]), include=bool(found["include"]) if found else True,
+                  source=(found or {}).get("source") or "Timeline", notes=(found or {}).get("notes") or "")
+    bid = _write_base(base, user, found["id"] if found else None)
     engine.invalidate()
-    return {**res, "updated": False}
+    audit(user, "update" if found else "create", "base", bid, f"{comp} {body.molecule} (da timeline)")
+    return {"id": bid, "updated": bool(found)}
 
 CSV_DATES = {"import_date": "importacao", "bqv_date": "bqv", "submission_date": "submissao",
              "registration_date": "deferimento", "launch_date": "lancamento"}
 
 @app.post("/api/base/import")
 async def import_base(file: UploadFile = File(...), user=Depends(require("admin", "editor"))):
-    """CSV (; ou ,). Colunas: area;company;product_name;molecule;product_type;form;import_date;bqv_date;
-    submission_date;registration_date;launch_date;confirmed;source. Datas AAAA-MM-DD; '~' na frente = estimada."""
+    """CSV (; ou ,). Produto que já existe é ATUALIZADO (datas mescladas), não duplicado."""
     raw = (await file.read())[:2_000_000]
     text = raw.decode("utf-8-sig", errors="replace")
     sep = ";" if text.count(";") > text.count(",") else ","
-    ok, errors = 0, []
+    idx = {base_key(x["area"], x["company"], x["molecule"], x["product_name"]): x for x in engine.base_rows()}
+    new, upd, errors = 0, 0, []
     for i, row in enumerate(csv.DictReader(io.StringIO(text), delimiter=sep), start=2):
         try:
             data = {k.strip(): (v or "").strip() for k, v in row.items() if k}
@@ -329,16 +395,29 @@ async def import_base(file: UploadFile = File(...), user=Depends(require("admin"
                 val = data.pop(col, "")
                 if val:
                     dates[ev] = {"date": val.lstrip("~").strip(), "estimated": val.startswith("~")}
-            payload = {k: v for k, v in data.items() if k in BaseIn.model_fields and v != ""}
-            payload["confirmed"] = data.get("confirmed", "").lower() in ("1", "sim", "true", "s")
-            payload["include"] = data.get("include", "1").lower() not in ("0", "nao", "não", "false", "n")
-            payload["dates"] = dates
-            add_base(BaseIn(**payload), user); ok += 1
+            payload = {k: v for k, v in data.items() if k in BaseIn.model_fields and v != "" and k not in ("confirmed", "include")}
+            key = base_key(payload.get("area", ""), payload.get("company", ""), payload.get("molecule", ""), payload.get("product_name", ""))
+            ex = idx.get(key)
+            if ex:
+                base = {k: ex[k] for k in ("product_type", "form", "priority", "source", "notes")}
+                payload = {**base, **payload, "dates": {**ex["dates"], **dates},
+                           "confirmed": bool(ex["confirmed"]) or data.get("confirmed", "").lower() in ("1", "sim", "true", "s"),
+                           "include": (data["include"].lower() not in ("0", "nao", "não", "false", "n")) if data.get("include") else bool(ex["include"])}
+                body = BaseIn(**payload)
+                _write_base(body, user, ex["id"]); upd += 1
+                idx[key] = {**ex, **body.model_dump(exclude={"dates"}), "dates": {k: v.model_dump() for k, v in body.dates.items()}}
+            else:
+                payload["dates"] = dates
+                payload["confirmed"] = data.get("confirmed", "").lower() in ("1", "sim", "true", "s")
+                payload["include"] = data.get("include", "1").lower() not in ("0", "nao", "não", "false", "n")
+                body = BaseIn(**payload)
+                bid = _write_base(body, user); new += 1
+                idx[key] = {"id": bid, **body.model_dump(exclude={"dates"}), "dates": {k: v.model_dump() for k, v in body.dates.items()}}
         except Exception as e:
             errors.append(f"linha {i}: {getattr(e, 'detail', None) or str(e)[:200]}")
     engine.invalidate()
-    audit(user, "import", "base", None, f"{ok} linhas")
-    return {"importadas": ok, "erros": errors[:50]}
+    audit(user, "import", "base", None, f"{new} novos, {upd} atualizados")
+    return {"importadas": new, "atualizadas": upd, "erros": errors[:50]}
 
 # ---------------- Montagem da timeline a partir das linhas ----------------
 def _row_problems(rows):
@@ -368,9 +447,14 @@ def _build_timeline(body: ManualIn):
                    for k, v in ds.items() if k != "lancamento_min"]
             item = engine.compute_product(p, evs, body.area, rows)
             if "lancamento_min" in ds:  # o que foi digitado vale mais que o calculado
+                mn = ds["lancamento_min"].date
                 item["points"] = [pt for pt in item["points"] if pt["type"] != "lancamento_min"]
-                item["points"].append({"type": "lancamento_min", "date": ds["lancamento_min"].date,
-                                       "status": status("lancamento_min"), "origin": "cadastro", "source": "Manual"})
+                item["points"].append({"type": "lancamento_min", "date": mn, "status": status("lancamento_min"),
+                                       "origin": "cadastro", "source": "Manual"})
+                for pt in item["points"]:  # lançamento calculado nunca antes do mínimo digitado
+                    if pt["type"] == "lancamento" and pt["origin"] != "cadastro" and pt["date"] < mn:
+                        pt["date"] = mn
+                        pt["origin"] += " · ajustado para não ficar antes do lançamento mínimo"
                 item["points"].sort(key=lambda x: x["date"])
         else:
             pts = sorted(({"type": k, "date": v.date, "status": status(k), "origin": "cadastro", "source": "Manual"}
@@ -393,6 +477,7 @@ def manual_preview(body: ManualIn, user=Depends(current_user)):
     from .pptgen import ordered
     t = _build_timeline(body)
     t["products"] = ordered(t["products"], True)
+    t["warnings"] = future_warnings(body.rows)
     return t
 
 @app.post("/api/manual/ppt")
@@ -403,7 +488,7 @@ def manual_ppt(body: ManualIn, user=Depends(current_user)):
 SUMMARY_COLS = "id,title,area,molecule,version,created_by,created_at,updated_by,updated_at"
 
 def _get_tl(tid):
-    t = db.one("SELECT * FROM saved_timelines WHERE id=?", (tid,))
+    t = db.one("SELECT * FROM saved_timelines WHERE id=? AND deleted_at IS NULL", (tid,))
     if not t:
         raise HTTPException(404, "Timeline não encontrada (pode ter sido excluída)")
     return t
@@ -424,7 +509,7 @@ def _tl_values(body: ManualIn):
 @app.get("/api/timelines")
 def list_timelines(user=Depends(current_user)):
     out = []
-    for t in db.all_(f"SELECT {SUMMARY_COLS}, rows_json FROM saved_timelines ORDER BY updated_at DESC"):
+    for t in db.all_(f"SELECT {SUMMARY_COLS}, rows_json FROM saved_timelines WHERE deleted_at IS NULL ORDER BY updated_at DESC"):
         rows = json.loads(t.pop("rows_json"))
         t["row_count"] = len(rows)
         t["companies"] = [r["company"] for r in rows][:6]
@@ -453,7 +538,7 @@ def update_timeline(tid: int, body: TimelineIn, user=Depends(require("admin", "e
                                  "Copie o que precisar, volte para a lista e abra de novo antes de salvar.")
     vals = _tl_values(body)
     n = db.run("""UPDATE saved_timelines SET title=?,area=?,molecule=?,auto_estimate=?,include_premissas=?,rows_json=?,
-                  version=version+1,updated_by=?,updated_at=? WHERE id=? AND version=?""",
+                  version=version+1,updated_by=?,updated_at=? WHERE id=? AND version=? AND deleted_at IS NULL""",
                vals + (user["name"], now(), tid, cur["version"]))
     if not n:
         raise HTTPException(409, "Outra pessoa salvou esta timeline ao mesmo tempo. Abra de novo antes de salvar.")
@@ -475,7 +560,7 @@ def duplicate_timeline(tid: int, user=Depends(require("admin", "editor"))):
 @app.delete("/api/timelines/{tid}")
 def delete_timeline(tid: int, user=Depends(require("admin", "editor"))):
     t = _get_tl(tid)
-    db.run("DELETE FROM saved_timelines WHERE id=?", (tid,))
+    db.run("UPDATE saved_timelines SET deleted_at=?, deleted_by=? WHERE id=?", (now(), user["name"], tid))
     audit(user, "delete", "timeline", tid, t["title"])
     return {"ok": True}
 
@@ -485,6 +570,40 @@ def timeline_ppt(tid: int, user=Depends(current_user)):
     body = ManualIn(title=t["title"], area=t["area"], molecule=t["molecule"], auto_estimate=t["auto_estimate"],
                     include_premissas=t["include_premissas"], rows=t["rows"])
     return _ppt_response(body, user, f"{t['title']} (id {tid})")
+
+# ---------------- Lixeira (30 dias) ----------------
+TRASH = {"timelines": "saved_timelines", "base": "market_products"}
+
+@app.get("/api/trash")
+def list_trash(user=Depends(require("admin", "editor"))):
+    tl = db.all_("SELECT id,title,area,molecule,deleted_at,deleted_by FROM saved_timelines WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")
+    bs = db.all_("""SELECT id,area,company,product_name,molecule,deleted_at,deleted_by FROM market_products
+                    WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC""")
+    return {"days": config.TRASH_DAYS, "timelines": tl, "base": bs}
+
+@app.post("/api/trash/{kind}/{iid}/restore")
+def restore_trash(kind: Literal["timelines", "base"], iid: int, user=Depends(require("admin", "editor"))):
+    row = db.one(f"SELECT * FROM {TRASH[kind]} WHERE id=? AND deleted_at IS NOT NULL", (iid,))
+    if not row:
+        raise HTTPException(404, "Item não está na lixeira")
+    if kind == "base" and find_base(base_key(row["area"], row["company"], row["molecule"], row["product_name"])):
+        raise HTTPException(409, "Já existe um produto igual ativo na base. Edite o existente ou exclua-o antes de restaurar.")
+    db.run(f"UPDATE {TRASH[kind]} SET deleted_at=NULL, deleted_by=NULL WHERE id=?", (iid,))
+    audit(user, "restore", "timeline" if kind == "timelines" else "base", iid)
+    return {"ok": True}
+
+@app.delete("/api/trash/{kind}/{iid}")
+def purge_item(kind: Literal["timelines", "base"], iid: int, user=Depends(require("admin"))):
+    n = db.run(f"DELETE FROM {TRASH[kind]} WHERE id=? AND deleted_at IS NOT NULL", (iid,))
+    if not n:
+        raise HTTPException(404, "Item não está na lixeira")
+    audit(user, "purge", "timeline" if kind == "timelines" else "base", iid)
+    return {"ok": True}
+
+def _purge_trash():
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=config.TRASH_DAYS)).isoformat(timespec="seconds")
+    for table in TRASH.values():
+        db.run(f"DELETE FROM {table} WHERE deleted_at IS NOT NULL AND deleted_at < ?", (cutoff,))
 
 # ---------------- Migrações únicas ----------------
 def _flag(key):
@@ -527,7 +646,7 @@ def _migrate_molecules():
     _set_flag("migrated_molecules")
 
 def _migrate_base():
-    """Preenche a Base de dados uma única vez: (1) lançamentos do antigo Histórico; (2) datas das timelines salvas."""
+    """Preenche a Base de dados uma única vez: lançamentos do antigo Histórico + datas das timelines salvas."""
     if _flag("migrated_base_v1"):
         return
     ts, who = now(), "Migração automática"
@@ -556,9 +675,10 @@ def _migrate_base():
                          "", f"Importado da timeline '{t['title']}'", who, who, ts))
     _set_flag("migrated_base_v1")
 
+# ---------------- Atividade (log de auditoria) ----------------
 @app.get("/api/audit")
-def audit_list(user=Depends(require("admin"))):
-    return db.all_("SELECT * FROM audit_log ORDER BY id DESC LIMIT 300")
+def audit_list(limit: int = 500, user=Depends(require("admin"))):
+    return db.all_("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (max(1, min(limit, 2000)),))
 
 @app.api_route("/api/health", methods=["GET", "HEAD"])
 def health():

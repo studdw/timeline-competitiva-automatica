@@ -6,7 +6,7 @@ from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, MSO_CONNECTOR
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
-from . import engine
+from . import config, engine
 
 C = {
     "header": RGBColor(0x0B, 0x5D, 0x3B), "accent": RGBColor(0x00, 0xA6, 0x51), "white": RGBColor(255, 255, 255),
@@ -15,13 +15,14 @@ C = {
     "line": RGBColor(0xC8, 0xC8, 0xC8),  # linha entre acontecimentos: cinza claro
     "libbsbg": RGBColor(0xE8, 0xF5, 0xEC), "libbstag": RGBColor(0x2E, 0xB8, 0x4B), "nextbg": RGBColor(0xF4, 0xF4, 0xF4),
     "importacao": RGBColor(0x8E, 0x6B, 0xB5), "bqv": RGBColor(0xF7, 0x96, 0x46), "submissao": RGBColor(0x00, 0x70, 0xC0),
-    "deferimento": RGBColor(0x0B, 0x1F, 0x4B), "lancamento": RGBColor(0x00, 0xA6, 0x51), "lancamento_min": RGBColor(0x00, 0xA6, 0x51),
+    "deferimento": RGBColor(0x0B, 0x1F, 0x4B), "lancamento": RGBColor(0x00, 0xA6, 0x51),
+    "lancamento_min": RGBColor(0x7F, 0xD3, 0xA1),  # verde claro: diferente do lançamento médio
     "min": RGBColor(0x00, 0xB0, 0xF0), "mean": RGBColor(0x70, 0x30, 0xA0), "span": RGBColor(0x7F, 0x7F, 0x7F),
 }
-LINE_WIDTH_PT = 0.75  # espessura da linha entre acontecimentos
+LINE_WIDTH_PT = 0.75
 MESES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"]
 LEG = [("importacao", "1ª Importação"), ("bqv", "BQV"), ("submissao", "Submissão"), ("deferimento", "Deferimento"),
-       ("lancamento", "Lançamento")]
+       ("lancamento_min", "Lanç. mínimo"), ("lancamento", "Lançamento")]
 SW, SH = Inches(13.333), Inches(7.5)
 X0, X1 = Inches(2.75), Inches(13.05)
 ROWS_PER_SLIDE = 7
@@ -97,7 +98,7 @@ def _spread(xs, gap):
                 out[i] = start + gap * k
     return out
 
-def _header(slide, molecule, page, pages):
+def _header(slide, molecule, page, pages, clip_year=None):
     _rect(slide, 0, 0, SW, Inches(0.95), C["header"])
     _rect(slide, 0, Inches(0.95), SW, Inches(0.05), C["accent"])
     title = f"Timeline Competitiva — {molecule}" + (f"  ({page}/{pages})" if pages > 1 else "")
@@ -105,22 +106,24 @@ def _header(slide, molecule, page, pages):
     _text(slide, Inches(0.35), Inches(0.5), Inches(12.6), Inches(0.22),
           "OBS.: As empresas e as datas apresentadas consideram premissas e estimativas, podendo sofrer alterações. "
           "O cenário será mais concreto após o deferimento dos registros dos produtos.", size=10, italic=True, color=C["white"])
+    extra = f" · ‹ = data anterior a {clip_year}" if clip_year else ""
     _text(slide, Inches(0.35), Inches(0.72), Inches(12.6), Inches(0.18),
           f"(Fontes: LogComex, Plataforma Brasil, fila Anvisa, DOU, Cortellis Generics · Gerado automaticamente em "
-          f"{date.today().strftime('%d/%m/%Y')} · Círculo vazado = estimado)", size=8, italic=True, color=C["white"])
+          f"{date.today().strftime('%d/%m/%Y')} · Círculo vazado = estimado{extra})", size=8, italic=True, color=C["white"])
 
 def _legend(slide):
-    y = SH - Inches(0.38); x = Inches(1.3)
+    y = SH - Inches(0.38); x = Inches(0.45)
     for key, lab in LEG:
         _dot(slide, x, y + Inches(0.08), C[key], False)
-        _text(slide, x + Inches(0.15), y, Inches(1.2), Inches(0.18), lab, size=9, bold=True, color=C["muted"])
-        x += Inches(1.55)
+        _text(slide, x + Inches(0.14), y, Inches(1.2), Inches(0.18), lab, size=8.5, bold=True, color=C["muted"])
+        x += Inches(1.38)
     _dot(slide, x, y + Inches(0.08), C["lancamento"], True)
-    _text(slide, x + Inches(0.15), y, Inches(1.0), Inches(0.18), "Estimado", size=9, bold=True, color=C["muted"]); x += Inches(1.2)
+    _text(slide, x + Inches(0.14), y, Inches(0.9), Inches(0.18), "Estimado", size=8.5, bold=True, color=C["muted"])
+    x += Inches(1.05)
     for key, lab in [("min", "Tempo mínimo"), ("mean", "Tempo médio")]:
-        _line(slide, x, y + Inches(0.08), x + Inches(0.35), y + Inches(0.08), C[key], 2)
-        _text(slide, x + Inches(0.42), y, Inches(1.2), Inches(0.18), lab, size=9, bold=True, color=C["muted"])
-        x += Inches(1.6)
+        _line(slide, x, y + Inches(0.08), x + Inches(0.3), y + Inches(0.08), C[key], 2)
+        _text(slide, x + Inches(0.36), y, Inches(1.1), Inches(0.18), lab, size=8.5, bold=True, color=C["muted"])
+        x += Inches(1.45)
 
 def ordered(products, include_inactive):
     """Ordem das linhas no slide: Atual -> Libbs -> Próximos (cada grupo pela 'ordem no slide')."""
@@ -138,16 +141,24 @@ def build_ppt(timeline, include_inactive=False, premissas=True):
     rows = ordered(timeline["products"], include_inactive)
     all_dates = [date.fromisoformat(pt["date"]) for p in rows for pt in p["points"]] or [date.today()]
     y_start, y_end = min(all_dates).year, max(all_dates).year
-    span_days = (date(y_end + 1, 1, 1) - date(y_start, 1, 1)).days
+    clip_year = None
+    if y_end - y_start + 1 > config.PPT_MAX_YEARS:  # muitos anos: mostra só os mais recentes
+        y_start = y_end - config.PPT_MAX_YEARS + 1
+        clip_year = y_start
+    start = date(y_start, 1, 1)
+    span_days = (date(y_end + 1, 1, 1) - start).days
 
     def X(iso):
-        dd = date.fromisoformat(iso)
-        return X0 + (X1 - X0) * ((dd - date(y_start, 1, 1)).days / span_days)
+        frac = max(0.0, (date.fromisoformat(iso) - start).days / span_days)
+        return X0 + (X1 - X0) * frac
+
+    def label(iso):
+        return ("‹" if date.fromisoformat(iso) < start else "") + mlabel(iso)
 
     chunks = [rows[i:i + ROWS_PER_SLIDE] for i in range(0, len(rows), ROWS_PER_SLIDE)] or [[]]
     for pi, chunk in enumerate(chunks, start=1):
         s = prs.slides.add_slide(blank)
-        _header(s, mol, pi, len(chunks))
+        _header(s, mol, pi, len(chunks), clip_year)
         top = Inches(1.15); bottom = SH - Inches(0.55)
         for yy in range(y_start, y_end + 1):  # faixas de anos (sem linhas verticais)
             xa, xb = X(f"{yy}-01-01"), X(f"{yy+1}-01-01") if yy < y_end else X1
@@ -213,7 +224,7 @@ def build_ppt(timeline, include_inactive=False, premissas=True):
                 _dot(s, x, cy, C[pt["type"]], pt["status"] == "Estimado")
             for pt, lx in zip(pts, _spread(xs, Inches(0.5))):
                 _text(s, lx - Inches(0.3), cy + Inches(0.1), Inches(0.6), Inches(0.14),
-                      mlabel(pt["date"]), size=7.5, bold=True, color=C["text"], align=PP_ALIGN.CENTER)
+                      label(pt["date"]), size=7.5, bold=True, color=C["text"], align=PP_ALIGN.CENTER)
             y += rh
         _legend(s)
         s.notes_slide.notes_text_frame.text = _notes(chunk)
@@ -226,8 +237,8 @@ def _notes(chunk):
     out = ["Premissas geradas pelo sistema:"]
     for p in chunk:
         b = p["benchmark"]; pr = p["product"]
-        base = f"{b['basis']} (n={b['n']}, mín {b['min']}m, média {b['mean']}m)" if b else "sem base (datas digitadas)"
-        out.append(f"- {pr['company']} {pr['product_type']}: {base}")
+        base = f"{b['basis']} (n={b['n']}, mín {b['min']}m, média {b['mean']}m)" if b else "sem cálculo (datas digitadas)"
+        out.append(f"- {pr['company']} · {pr.get('form') or 'Não informada'}: {base}")
         for pt in p["points"]:
             if pt["origin"] != "cadastro":
                 out.append(f"    {pt['type']} {pt['date']}: {pt['origin']}")
@@ -238,21 +249,23 @@ def _premissas(prs, mol, rows):
     _rect(s, 0, 0, SW, Inches(0.8), C["header"])
     _text(s, Inches(0.35), Inches(0.2), Inches(12), Inches(0.4), f"Premissas e bases de cálculo — {mol}", size=20,
           bold=True, color=C["white"])
-    headers = ["Empresa", "Tipo", "Prioridade", "Base usada no bench", "n", "Mín (m)", "Média (m)", "Deferimento", "Lançamento"]
+    headers = ["Empresa", "Forma farmacêutica", "Prioridade", "Base do lançamento", "n", "Mín (m)", "Média (m)", "Deferimento", "Lançamento"]
     tbl = s.shapes.add_table(len(rows) + 1, len(headers), Inches(0.35), Inches(1.0), Inches(12.6),
                              Inches(0.3) * (len(rows) + 1)).table
-    for i, w in enumerate([1.6, 1.0, 1.0, 3.4, 0.5, 0.8, 0.9, 1.7, 1.7]):
+    for i, w in enumerate([1.5, 1.6, 0.9, 3.0, 0.5, 0.8, 0.9, 1.7, 1.7]):
         tbl.columns[i].width = Inches(w)
     for j, h in enumerate(headers):
         tbl.cell(0, j).text = h
     for i, p in enumerate(rows, start=1):
         b = p["benchmark"] or {}
         if any(e for e in p["points"] if e["type"] == "lancamento" and e["origin"] == "cadastro"):
-            b = {"basis": "Data de lançamento cadastrada (real ou cronograma)"}
+            b = {"basis": "Data de lançamento digitada (real ou cronograma)"}
+        elif not p["benchmark"]:
+            b = {"basis": "Sem cálculo automático"}
         dfr = next((pt for pt in p["points"] if pt["type"] == "deferimento"), None)
         lan = next((pt for pt in p["points"] if pt["type"] == "lancamento"), None)
-        vals = [p["product"]["company"], p["product"]["product_type"], p["product"]["priority"], b.get("basis", "-"),
-                str(b.get("n", "-")), str(b.get("min", "-")), str(b.get("mean", "-")),
+        vals = [p["product"]["company"], p["product"].get("form") or "Não informada", p["product"]["priority"],
+                b.get("basis", "-"), str(b.get("n", "-")), str(b.get("min", "-")), str(b.get("mean", "-")),
                 f"{mlabel(dfr['date'])} ({dfr['status']})" if dfr else "-", f"{mlabel(lan['date'])} ({lan['status']})" if lan else "-"]
         for j, v in enumerate(vals):
             tbl.cell(i, j).text = v
@@ -261,7 +274,8 @@ def _premissas(prs, mol, rows):
             for para in c.text_frame.paragraphs:
                 for run in para.runs:
                     run.font.size = Pt(9)
-    _text(s, Inches(0.35), SH - Inches(0.6), Inches(12.6), Inches(0.4),
-          "Regras: deferimento estimado = submissão + 24 meses (ordinária) ou 18 meses (prioritária). Lançamento mínimo/médio = "
-          "deferimento + mínimo/média do histórico (hierarquia: empresa na área → empresa → área+tipo → área → geral). "
-          "Meses = dias/30, igual à planilha.", size=8, italic=True, color=C["muted"])
+    _text(s, Inches(0.35), SH - Inches(0.75), Inches(12.6), Inches(0.55),
+          "Regras: deferimento estimado = submissão + mediana real da Base de dados (área + forma + prioridade); sem casos "
+          "suficientes, 24 meses (ordinária) ou 18 meses (prioritária). Lançamento mínimo/médio = deferimento + mínimo/média "
+          "real da Base de dados, comparando pela forma farmacêutica (empresa + área + forma → área + forma → área → forma → geral). "
+          "Só entram datas reais. Meses = dias/30.", size=8, italic=True, color=C["muted"])

@@ -4,7 +4,7 @@
   --brand:#0B5D3B; --brand-2:#00A651; --brand-soft:#E7F6EE; --brand-hover:#094d31;
   --bg:#F6F8F7; --surface:#FFFFFF; --surface-2:#F1F4F2; --tx:#14201A; --mu:#5E6E66; --bd:#E3E8E5;
   --min:#00A3E0; --mean:#7030A0; --red:#D64545; --red-soft:#FDECEC; --warn-soft:#FFF6E5; --warn-tx:#7A5200;
-  --def:#0B1F4B;
+  --def:#0B1F4B; --tip-bg:#1E2B24; --tip-tx:#FFFFFF;
   --radius:14px; --radius-sm:10px; --ctl-h:38px; --lbl-h:18px;
   --shadow-1:0 1px 2px rgba(16,24,20,.05),0 1px 3px rgba(16,24,20,.06);
   --shadow-2:0 8px 24px rgba(16,24,20,.08); --shadow-3:0 16px 40px rgba(16,24,20,.18);
@@ -15,6 +15,7 @@
   color-scheme:dark;
   --bg:#0F1512; --surface:#161E1A; --surface-2:#1C2621; --tx:#E8EFEB; --mu:#9AAEA4; --bd:#26322C;
   --brand-soft:#123324; --brand-hover:#0E7149; --red-soft:#3A1E1E; --warn-soft:#3A3020; --warn-tx:#F2D48A; --def:#6C8CD5;
+  --tip-bg:#E8EFEB; --tip-tx:#14201A;
   --shadow-1:0 1px 2px rgba(0,0,0,.4); --shadow-2:0 8px 24px rgba(0,0,0,.45); --shadow-3:0 16px 40px rgba(0,0,0,.6);
 }
 @media (prefers-color-scheme:dark){
@@ -22,6 +23,7 @@
     color-scheme:dark;
     --bg:#0F1512; --surface:#161E1A; --surface-2:#1C2621; --tx:#E8EFEB; --mu:#9AAEA4; --bd:#26322C;
     --brand-soft:#123324; --brand-hover:#0E7149; --red-soft:#3A1E1E; --warn-soft:#3A3020; --warn-tx:#F2D48A; --def:#6C8CD5;
+    --tip-bg:#E8EFEB; --tip-tx:#14201A;
     --shadow-1:0 1px 2px rgba(0,0,0,.4); --shadow-2:0 8px 24px rgba(0,0,0,.45); --shadow-3:0 16px 40px rgba(0,0,0,.6);
   }
 }
@@ -32,9 +34,9 @@ h1,h2,h3,h4{letter-spacing:-.01em;line-height:1.2}
 h2{font-size:22px;margin:4px 0}h3{font-size:15px;margin:0 0 6px}h4{font-size:14px;margin:0 0 4px}
 a{color:var(--brand-2)}
 
-/* Cores das etapas */
+/* Cores das etapas (iguais ao PPT) */
 .ev-importacao{--c:#8E6BB5}.ev-bqv{--c:#F79646}.ev-submissao{--c:#0070C0}
-.ev-deferimento{--c:var(--def)}.ev-lancamento,.ev-lancamento_min{--c:#00A651}
+.ev-deferimento{--c:var(--def)}.ev-lancamento{--c:#00A651}.ev-lancamento_min{--c:#7FD3A1}
 
 /* ===== Header ===== */
 .topbar{position:sticky;top:0;z-index:30;view-transition-name:topbar;
@@ -122,10 +124,15 @@ fieldset.plain{border:0;padding:0;margin:0;min-width:0}
 .legend[open] summary{margin-bottom:8px}
 .legend dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px 18px;margin:0}
 .legend dt{font-weight:700;font-size:13px}.legend dd{margin:2px 0 0;color:var(--mu);font-size:12.5px}
+/* "?" de ajuda: funciona com mouse e com toque */
+.tip-wrap{display:inline-flex;vertical-align:middle}
 .tip{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;background:var(--surface-2);color:var(--mu);
-  border:1px solid var(--bd);font-size:10px;font-weight:800;margin-left:6px;cursor:help;vertical-align:middle;flex-shrink:0;font-style:normal;line-height:1}
-.tip:hover,.tip:focus-visible{background:var(--brand);color:#fff;border-color:var(--brand)}
-.tip.static{cursor:default}
+  border:1px solid var(--bd);font-size:10px;font-weight:800;margin-left:6px;cursor:help;flex-shrink:0;font-style:normal;line-height:1;user-select:none}
+.tip:hover,.tip:focus-visible,.tip[aria-expanded="true"]{background:var(--brand);color:#fff;border-color:var(--brand)}
+.tip.static{cursor:default;display:inline-grid;vertical-align:middle}
+.tip-pop{position:fixed;z-index:60;background:var(--tip-bg);color:var(--tip-tx);font-size:12.5px;font-weight:500;line-height:1.4;
+  text-transform:none;letter-spacing:0;white-space:normal;text-align:left;padding:8px 10px;border-radius:8px;box-shadow:var(--shadow-3);
+  pointer-events:none;animation:fadeOnly .12s ease-out both}
 
 /* ===== Controles ===== */
 button{font:inherit;font-weight:600;cursor:pointer;border:0;border-radius:var(--radius-sm);padding:0 16px;min-height:var(--ctl-h);
@@ -152,6 +159,7 @@ input[aria-invalid="true"]{border-color:var(--red)}
 input[type=checkbox]{accent-color:var(--brand-2);width:16px;height:16px;padding:0;flex-shrink:0;margin:0}
 input[type=file]{height:var(--ctl-h);padding:6px 8px;border-style:dashed;font-size:12.5px}
 .title-row select{width:auto}
+select.sel-inline{width:auto;height:32px;padding:0 8px;font-size:13px}
 
 /* ===== Formulários: alinhamento pelo topo ===== */
 .grid-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px 12px;align-items:start}
@@ -175,9 +183,12 @@ input[type=file]{height:var(--ctl-h);padding:6px 8px;border-style:dashed;font-si
 /* ===== Pills / mensagens ===== */
 .pill{display:inline-flex;align-items:center;font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;background:var(--surface-2);color:var(--mu);margin:0 4px 4px 0}
 .pill.green{background:var(--brand-soft);color:var(--brand-2);margin:0}
+.pill.warn-pill{background:var(--warn-soft);color:var(--warn-tx);margin:0 6px 0 0}
 .muted{color:var(--mu)}.small{font-size:12px}.nowrap{white-space:nowrap}.center{text-align:center}
 .msg{padding:10px 14px;border-radius:var(--radius-sm);margin:10px 0;font-weight:500;animation:pop var(--med) var(--ease) both}
 .msg.err{background:var(--red-soft);color:var(--red)}.msg.ok{background:var(--brand-soft);color:var(--brand-2)}.msg.warn{background:var(--warn-soft);color:var(--warn-tx)}
+.warn-list{margin:0;padding-left:18px}.warn-list li{margin:2px 0}
+.date-warn{color:var(--warn-tx);font-weight:600;font-size:11px}
 .save-state{font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;white-space:nowrap}
 .save-state.saved{background:var(--brand-soft);color:var(--brand-2)}
 .save-state.dirty{background:var(--warn-soft);color:var(--warn-tx)}
@@ -205,18 +216,18 @@ td.center input{display:block;margin:0 auto}
 .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
 .tile{display:flex;flex-direction:column;gap:8px;align-items:flex-start;text-align:left;background:var(--surface);color:var(--tx);
   border:1px solid var(--bd);border-radius:var(--radius);padding:16px;text-decoration:none;box-shadow:var(--shadow-1);
-  transition:transform var(--fast) var(--ease),box-shadow var(--fast),border-color var(--fast),background var(--fast)}
+  transition:transform var(--fast) var(--ease),box-shadow var(--fast),border-color var(--fast)}
 .tile b{font-size:15px}
 .tile:hover{transform:translateY(-2px);box-shadow:var(--shadow-2);border-color:color-mix(in srgb,var(--brand-2) 45%,var(--bd))}
 .tile .arrow{margin-top:auto;color:var(--brand-2);font-size:12px;font-weight:600;opacity:0;transform:translateX(-4px);transition:all var(--fast)}
 .tile:hover .arrow,.tile:focus-within .arrow{opacity:1;transform:none}
-/* Cartão de timeline: cresce um pouco ao passar o mouse (sem verde) */
+/* Cartão de timeline: só cresce um pouco ao passar o mouse (sem verde) */
 .tl-card{padding:0;gap:0;position:relative;overflow:hidden;will-change:transform;
   transition:transform .2s var(--ease),box-shadow .2s var(--ease),border-color .2s var(--ease)}
 .tl-card:hover,.tl-card:focus-within{transform:scale(1.025);box-shadow:var(--shadow-2);
   border-color:color-mix(in srgb,var(--mu) 30%,var(--bd));background:var(--surface);z-index:1}
+.tl-open{all:unset;box-sizing:border-box;display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:16px 16px 12px;width:100%;cursor:pointer;flex:1}
 .tl-open:hover,.tl-open:focus-visible{background:transparent;transform:none;color:inherit}
-.tl-open{all:unset;box-sizing:border-box;display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:16px 16px 12px 18px;width:100%;cursor:pointer;flex:1}
 .tl-open b{overflow-wrap:anywhere}
 .tl-open .arrow{margin-top:4px}
 .tl-open:focus-visible{outline:3px solid color-mix(in srgb,var(--brand-2) 55%,transparent);outline-offset:-3px;border-radius:var(--radius)}
@@ -233,14 +244,12 @@ td.center input{display:block;margin:0 auto}
 .date-cell.filled{background:color-mix(in srgb,var(--c) 7%,var(--surface));color:var(--tx)}
 .date-actions{display:flex;justify-content:space-between;align-items:center;min-height:24px}
 .date-actions .check{font-size:12px}
-/* Linha recém-adicionada: entra deslizando e fica destacada por ~2,5 s */
 .row-new{animation:rowIn .45s var(--ease) both, rowGlow 2.4s ease-out both}
 @keyframes rowIn{from{opacity:0;transform:translateY(-10px) scale(.985)}to{opacity:1;transform:none}}
 @keyframes rowGlow{0%,35%{border-color:var(--brand-2);box-shadow:0 0 0 4px color-mix(in srgb,var(--brand-2) 28%,transparent),var(--shadow-2)}
   100%{border-color:var(--bd);box-shadow:var(--shadow-1)}}
 .add-row{width:100%;border:1px dashed color-mix(in srgb,var(--brand-2) 50%,var(--bd));box-shadow:none;min-height:46px}
 .add-row:hover{transform:none;border-style:solid}
-/* Sugestões da base */
 .suggest{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;margin:14px 0;
   border-radius:var(--radius);background:var(--brand-soft);border:1px solid color-mix(in srgb,var(--brand-2) 35%,transparent);animation:pop .3s var(--ease) both}
 .suggest p{margin:4px 0 0;color:var(--mu)}
@@ -290,10 +299,10 @@ td.center input{display:block;margin:0 auto}
 .sk{height:72px;border-radius:var(--radius);background:linear-gradient(90deg,var(--surface-2) 25%,var(--surface) 50%,var(--surface-2) 75%);background-size:200% 100%;animation:shimmer 1.2s linear infinite}
 .sk.sm{height:20px;width:40%}
 
-/* ===== Login ===== */
+/* ===== Login / criar senha ===== */
 .login{min-height:100vh;display:grid;place-items:center;padding:16px;
   background:radial-gradient(1200px 600px at 10% -10%,var(--brand-soft),transparent 60%),radial-gradient(900px 500px at 110% 110%,var(--brand-soft),transparent 60%),var(--bg)}
-.login form{width:min(400px,100%);display:flex;flex-direction:column;gap:14px;padding:28px;box-shadow:var(--shadow-2);animation:pop .4s var(--ease) both;margin:0}
+.login form.card,.force-card{width:min(420px,100%);display:flex;flex-direction:column;gap:14px;padding:28px;box-shadow:var(--shadow-2);animation:pop .4s var(--ease) both;margin:0}
 .login h1{margin:0;font-size:22px}
 
 /* ===== Animações ===== */
@@ -315,8 +324,9 @@ html[data-dir=back]::view-transition-old(root){animation:vt-slide-out-r .18s eas
 html[data-dir=back]::view-transition-new(root){animation:vt-slide-in-l .3s var(--ease) both}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition-duration:.01ms!important;scroll-behavior:auto!important}
-  .page,.msg,.login form,.umenu-pop,.modal[open],.suggest,.picker{animation:fadeOnly .12s linear both!important}
+  .page,.msg,.login form.card,.force-card,.umenu-pop,.modal[open],.suggest,.picker{animation:fadeOnly .12s linear both!important}
   .row-new{animation:fadeOnly .12s linear both!important;border-color:var(--brand-2)}
+  .tl-card:hover,.tl-card:focus-within{transform:none}
   .sk{animation:none}
   ::view-transition-old(root),::view-transition-new(root){animation:none!important}
 }

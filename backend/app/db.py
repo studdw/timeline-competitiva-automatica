@@ -10,7 +10,7 @@ SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS users(
   id {PK}, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, password_hash TEXT NOT NULL,
   role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL,
-  token_version INTEGER NOT NULL DEFAULT 0);
+  token_version INTEGER NOT NULL DEFAULT 0, must_change_password INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS companies(
   id {PK}, name TEXT UNIQUE NOT NULL, aliases TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS molecules(
@@ -36,12 +36,15 @@ CREATE TABLE IF NOT EXISTS market_products(
   product_type TEXT NOT NULL DEFAULT 'Genérico', form TEXT NOT NULL DEFAULT 'Não informada',
   priority TEXT NOT NULL DEFAULT 'Ordinária', dates_json TEXT NOT NULL DEFAULT '{{}}',
   confirmed INTEGER NOT NULL DEFAULT 0, include INTEGER NOT NULL DEFAULT 1, source TEXT DEFAULT '',
-  notes TEXT DEFAULT '', created_by TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL);
+  notes TEXT DEFAULT '', created_by TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
+  deleted_at TEXT, deleted_by TEXT);
 CREATE TABLE IF NOT EXISTS saved_timelines(
   id {PK}, title TEXT NOT NULL, area TEXT NOT NULL, auto_estimate INTEGER NOT NULL DEFAULT 0,
   include_premissas INTEGER NOT NULL DEFAULT 1, rows_json TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
   created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
-  molecule TEXT NOT NULL DEFAULT '');
+  molecule TEXT NOT NULL DEFAULT '', deleted_at TEXT, deleted_by TEXT);
+CREATE TABLE IF NOT EXISTS login_attempts(
+  id {PK}, key TEXT NOT NULL, at BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS app_settings(
   key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit_log(
@@ -52,6 +55,7 @@ CREATE INDEX IF NOT EXISTS ix_events_product ON events(product_id);
 CREATE INDEX IF NOT EXISTS ix_history_area ON launch_history(area);
 CREATE INDEX IF NOT EXISTS ix_market_area ON market_products(area);
 CREATE INDEX IF NOT EXISTS ix_timelines_updated ON saved_timelines(updated_at);
+CREATE INDEX IF NOT EXISTS ix_login_key ON login_attempts(key);
 """
 
 _pool = None
@@ -123,4 +127,9 @@ def init():
         for stmt in [s for s in SCHEMA.split(";") if s.strip()]:
             con.execute(stmt)
         _add_column(con, "users", "token_version", "INTEGER NOT NULL DEFAULT 0")
+        _add_column(con, "users", "must_change_password", "INTEGER NOT NULL DEFAULT 0")
         _add_column(con, "saved_timelines", "molecule", "TEXT NOT NULL DEFAULT ''")
+        _add_column(con, "saved_timelines", "deleted_at", "TEXT")
+        _add_column(con, "saved_timelines", "deleted_by", "TEXT")
+        _add_column(con, "market_products", "deleted_at", "TEXT")
+        _add_column(con, "market_products", "deleted_by", "TEXT")
