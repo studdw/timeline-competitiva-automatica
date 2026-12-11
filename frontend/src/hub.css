@@ -1,0 +1,126 @@
+/* hub.css | Visual no padrão do New Products Hub, mantendo a barra superior.
+   Importado DEPOIS do styles.css (ver main.jsx): só sobrescreve o que muda. */
+
+/* ---------- Paleta do Hub: verde Libbs + fundo cinza ---------- */
+:root{
+  --hub-green:#23C12E;            /* verde da marca (destaques) */
+  --hub-dark:#0E3B17;             /* verde-escuro da barra (no Hub era a lateral) */
+  --hub-dark-2:#15511F;
+  --brand:#178A20; --brand-2:#1A9E25; --brand-hover:#126E1A; --brand-soft:#E8F7E9;
+  --bg:#F2F4F3; --surface:#FFFFFF; --surface-2:#EEF1EF; --bd:#DFE4E1;
+  --radius:12px; --radius-sm:9px;
+  --shadow-1:0 1px 2px rgba(14,59,23,.06),0 1px 3px rgba(14,59,23,.05);
+  --shadow-2:0 10px 28px rgba(14,59,23,.10);
+}
+:root[data-theme="dark"]{
+  --hub-dark:#0B2611; --hub-dark-2:#123A1A;
+  --brand:#2FB83A; --brand-2:#4BD256; --brand-hover:#27A132; --brand-soft:#123320;
+  --bg:#0F1412; --surface:#161D19; --surface-2:#1C2520; --bd:#26322B;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --hub-dark:#0B2611; --hub-dark-2:#123A1A;
+    --brand:#2FB83A; --brand-2:#4BD256; --brand-hover:#27A132; --brand-soft:#123320;
+    --bg:#0F1412; --surface:#161D19; --surface-2:#1C2520; --bd:#26322B;
+  }
+}
+
+/* ---------- Barra superior verde-escura (mantida, com o estilo da lateral do Hub) ---------- */
+.topbar{background:linear-gradient(180deg,var(--hub-dark),var(--hub-dark-2));border-bottom:0;box-shadow:0 2px 12px rgba(0,0,0,.18);backdrop-filter:none}
+.topbar .brand,.topbar .brand-sub{color:#fff}
+.topbar .brand-sub{opacity:.85}
+.topbar .brand-divider{background:rgba(255,255,255,.25)}
+.topbar .logo-text{color:#fff}
+.topbar .nav{background:rgba(255,255,255,.08)}
+.topbar .nav button{color:rgba(255,255,255,.78)}
+.topbar .nav button:hover{color:#fff;background:rgba(255,255,255,.08)}
+.topbar .nav button.active{background:#fff;color:var(--hub-dark);box-shadow:none}
+.topbar .umenu-btn{color:#fff}
+.topbar .umenu-btn:hover,.topbar .umenu-btn[aria-expanded="true"]{background:rgba(255,255,255,.12)}
+.topbar .user-meta small,.topbar .chev{color:rgba(255,255,255,.7)}
+.topbar .avatar{background:var(--hub-green);color:#fff}
+.umenu-pop .avatar{background:var(--brand-soft);color:var(--brand)}
+
+/* ---------- Barra de progresso no topo (chamadas > 250 ms) ---------- */
+.top-progress{position:fixed;top:0;left:0;right:0;height:3px;z-index:300;pointer-events:none;opacity:0;transition:opacity .3s}
+.top-progress span{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--hub-green),#7BE083);
+  box-shadow:0 0 10px rgba(35,193,46,.55);border-radius:0 3px 3px 0}
+.top-progress.on{opacity:1}
+.top-progress.on span{animation:tp-grow 8s cubic-bezier(.1,.7,.2,1) forwards}
+.top-progress.done span{width:100%!important;animation:none;transition:width .25s}
+@keyframes tp-grow{from{width:0}to{width:92%}}
+
+/* ---------- Bolinha de carregando dentro do botão ---------- */
+button.is-loading{position:relative;color:transparent!important;pointer-events:none}
+button.is-loading > *{visibility:hidden}
+button.is-loading::after{content:"";position:absolute;inset:0;margin:auto;width:16px;height:16px;border-radius:50%;
+  border:2px solid rgba(255,255,255,.45);border-top-color:#fff;animation:btn-spin .7s linear infinite}
+button.ghost.is-loading::after,button.link.is-loading::after{border-color:color-mix(in srgb,var(--brand) 30%,transparent);border-top-color:var(--brand)}
+@keyframes btn-spin{to{transform:rotate(360deg)}}
+
+/* ---------- Avisos (toasts) no topo, sem bloquear a tela ---------- */
+.toast-host{position:fixed;top:72px;left:50%;transform:translateX(-50%);z-index:250;display:flex;flex-direction:column;gap:8px;
+  width:min(460px,calc(100vw - 24px));pointer-events:none}
+.toast{pointer-events:auto;display:flex;align-items:flex-start;gap:10px;padding:11px 12px 11px 14px;border-radius:12px;background:var(--surface);
+  color:var(--tx);border:1px solid var(--bd);border-left:4px solid var(--hub-green);box-shadow:var(--shadow-2);font-weight:500;
+  animation:toast-in .25s var(--ease) both}
+.toast.err{border-left-color:var(--red)}.toast.warn{border-left-color:#E0A100}
+.toast.out{animation:toast-out .2s ease-in both}
+.toast-ic{flex:0 0 20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;color:#fff;background:var(--hub-green)}
+.toast.err .toast-ic{background:var(--red)}.toast.warn .toast-ic{background:#E0A100}
+.toast-tx{flex:1;line-height:1.4}
+.toast-x{min-height:0;padding:0 4px;background:none;box-shadow:none;color:var(--mu);font-size:12px}
+.toast-x:hover{background:none;color:var(--tx);transform:none}
+@keyframes toast-in{from{opacity:0;transform:translateY(-8px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes toast-out{to{opacity:0;transform:translateY(-6px)}}
+
+/* ---------- Barra de rolagem verde (igual ao Hub) ---------- */
+*{scrollbar-width:thin;scrollbar-color:var(--hub-dark-2) transparent}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--hub-dark-2);border-radius:999px;border:2px solid var(--bg)}
+::-webkit-scrollbar-thumb:hover{background:var(--hub-green)}
+
+/* ---------- Seta própria nos selects (lista com o mesmo visual do Hub) ---------- */
+select{appearance:none;-webkit-appearance:none;padding-right:32px;cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2323C12E' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 10px center}
+select option:checked{background:var(--brand-soft);color:var(--tx)}
+
+/* ---------- Cartões e títulos ---------- */
+.card{border-radius:var(--radius)}
+.page > h2,.title-row h2{font-weight:800;letter-spacing:-.02em}
+.intro{background:linear-gradient(135deg,var(--brand-soft),var(--surface));border-color:color-mix(in srgb,var(--hub-green) 30%,transparent)}
+.intro-icon{background:var(--hub-green)}
+.pill.green,.chip.on{color:var(--brand)}
+th{background:var(--surface-2)}
+
+/* ---------- Tela de login fixa (sem rolar), como no Hub ---------- */
+body:has(.login){overflow:hidden}
+.login{height:100dvh;min-height:0;overflow:hidden;background:
+  radial-gradient(900px 520px at 0% 0%,color-mix(in srgb,var(--hub-green) 22%,transparent),transparent 60%),
+  radial-gradient(800px 500px at 100% 100%,color-mix(in srgb,var(--hub-dark) 30%,transparent),transparent 60%),var(--bg)}
+.login form.card,.force-card{max-height:calc(100dvh - 32px);overflow:auto}
+@media (max-height:620px){ body:has(.login){overflow:auto} .login{height:auto;min-height:100dvh;overflow:visible} }
+
+/* ---------- Importar CSV ---------- */
+.modal-wide{width:min(860px,calc(100vw - 24px))}
+.imp-steps{margin:0 0 12px;padding-left:22px;display:grid;gap:8px}
+.imp-steps li{padding-left:4px}.imp-steps li::marker{font-weight:800;color:var(--brand)}
+.imp-row{margin-top:6px}
+.imp-help{margin-bottom:14px}
+.imp-opts{margin-bottom:14px}
+.dropzone{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:110px;padding:18px;text-align:center;
+  border:2px dashed color-mix(in srgb,var(--hub-green) 45%,var(--bd));border-radius:var(--radius);background:var(--surface-2);cursor:pointer;
+  transition:background var(--fast),border-color var(--fast)}
+.dropzone:hover,.dropzone.drag,.dropzone:focus-visible{background:var(--brand-soft);border-color:var(--hub-green)}
+.dropzone.has{border-style:solid}
+.imp-result{margin-top:14px;padding:14px;border:1px solid var(--bd);border-radius:var(--radius);background:var(--surface)}
+.imp-result.done{border-color:var(--hub-green)}
+.imp-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:8px}
+.imp-kpis span{display:flex;flex-direction:column;padding:10px 12px;border-radius:10px;background:var(--surface-2);font-size:12px;color:var(--mu)}
+.imp-kpis b{font-size:22px;color:var(--tx);line-height:1.1}
+.imp-kpis .bad b{color:var(--red)}
+.imp-prev{margin:8px 0}
+.imp-actions{margin-top:16px}
+@media (prefers-reduced-motion:reduce){ .toast,.toast.out{animation:none} .top-progress.on span{animation:none;width:60%} button.is-loading::after{animation-duration:2s} }

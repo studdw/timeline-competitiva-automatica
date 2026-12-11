@@ -2,6 +2,8 @@ import React, { useEffect, useState, useCallback, useMemo, useRef } from "react"
 import { api, download, downloadPost, setToken, hasToken, setLogoutHandler, warmUp } from "./api.js";
 import { SOURCES, sourceUrl } from "./sources.js";
 import { transition } from "./transitions.js";
+import ImportCsv from "./ImportCsv.jsx";
+import { toast } from "./ux.js";
 
 const EV_LABEL = { importacao: "1ª Importação", bqv: "BQV", submissao: "Submissão", deferimento: "Deferimento",
   lancamento: "Lançamento", lancamento_min: "Lançamento (mínimo)" };
@@ -135,7 +137,10 @@ function useAsync() {
   }, []);
   return { err, ok, busy, run, setErr, setOk };
 }
-const Msg = ({ err, ok }) => (<>{err && <div className="msg err" role="alert">{err}</div>}{ok && <div className="msg ok" role="status">{ok}</div>}</>);
+function Msg({ err, ok }) {
+  useEffect(() => { if (ok) toast(ok); }, [ok]);
+  return err ? <div className="msg err" role="alert">{err}</div> : null;
+}
 const Warn = ({ items }) => (items && items.length ? <div className="msg warn" role="status"><ul className="warn-list">{items.map((w, i) => <li key={i}>{w}</li>)}</ul></div> : null);
 const Sel = ({ value, onChange, options, ...p }) => (
   <select value={value} onChange={(e) => onChange(e.target.value)} {...p}>
@@ -806,10 +811,7 @@ function BasePage({ meta, companies, user }) {
   }, body.id ? "Produto atualizado." : "Produto adicionado à base.");
   const flags = (r, k) => a.run(async () => { await api(`/api/base/${r.id}/flags?confirmed=${k === "confirmed" ? !r.confirmed : !!r.confirmed}&include=${k === "include" ? !r.include : !!r.include}`, { method: "PUT" }); await load(); });
   const del = (r) => confirm(`Mover ${r.company} · ${r.product_name || r.molecule} para a lixeira?`) && a.run(async () => { await api(`/api/base/${r.id}`, { method: "DELETE" }); await load(); }, "Movido para a lixeira.");
-  const upload = (file) => { const fd = new FormData(); fd.append("file", file);
-    a.run(async () => { const r = await api("/api/base/import", { method: "POST", form: fd }); await load();
-      if (r.erros.length) a.setErr(`Erros: ${r.erros.join(" | ")}`); return r; },
-    (r) => `Importação concluída: ${r.importadas} novos, ${r.atualizadas} atualizados (produtos que já existiam não são duplicados).`); };
+  const [importing, setImporting] = useState(false);
   const shown = (rows || []).filter((r) => (!area || r.area === area) && (!q || norm(`${r.company} ${r.product_name} ${r.molecule} ${r.form}`).includes(norm(q))));
   const exportCsv = () => {
     const lines = shown.map((r) => CSV_COLS.map((c) => {
@@ -826,7 +828,8 @@ function BasePage({ meta, companies, user }) {
     <div className="page">
       <div className="title-row"><h2>Base de dados</h2>
         <div className="actions">
-          <button type="button" className="ghost" disabled={!shown.length} onClick={exportCsv} title="Baixa os produtos filtrados no mesmo formato da importação (serve de backup)">⬇ Exportar CSV</button>
+          <button type="button" className="ghost" disabled={!shown.length} onClick={exportCsv} title="Baixa os produtos filtrados no mesmo formato da importação (serve de backup)">⬇ Exportar CSV</button>{editor && <button type="button" className="ghost" onClick={() => setImporting(true)}>⬆ Importar CSV</button>}
+
           {editor && !edit && <button type="button" onClick={startNew}>+ Adicionar produto</button>}
         </div></div>
       <Intro title="O que é esta página">
@@ -846,7 +849,7 @@ function BasePage({ meta, companies, user }) {
       <div className="filters">
         <L t="Buscar" className="grow"><input type="search" placeholder="Empresa, produto, molécula ou forma" value={q} onChange={(e) => setQ(e.target.value)} /></L>
         <L t="Área"><Sel value={area} onChange={setArea} options={allOpt("Todas as áreas", meta.areas)} /></L>
-        {editor && <L t="Importar CSV"><input type="file" accept=".csv,text/csv" onChange={(e) => { if (e.target.files[0]) upload(e.target.files[0]); e.target.value = ""; }} /></L>}
+        {importing && <ImportCsv meta={meta} onClose={() => setImporting(false)} onDone={load} />}
       </div>
       {!rows ? <Skeleton rows={3} /> : !shown.length ? <div className="empty">Nenhum produto encontrado.</div> : (
         <table className="base-table"><thead><tr><th>Área</th><th>Empresa</th><th>Produto</th><th>Molécula</th><th>Forma</th><th>Tipo</th>

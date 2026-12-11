@@ -1,8 +1,9 @@
+import { startLoading, stopLoading, buttonBusy } from "./ux.js";
+
 const BASE = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
 const KEY = "tc_token";
 
-// "Mantenha conectado" marcado -> localStorage (sobrevive ao fechar o navegador, 30 dias)
-// desmarcado -> sessionStorage (some ao fechar a aba, 8 horas)
+// "Mantenha conectado" marcado -> localStorage (30 dias); desmarcado -> sessionStorage (8 horas, some ao fechar a aba)
 const store = {
   get: (s) => { try { return s.getItem(KEY) || ""; } catch { return ""; } },
   set: (s, v) => { try { s.setItem(KEY, v); } catch { /* navegador bloqueou */ } },
@@ -14,7 +15,6 @@ let remembered = !!(ls && store.get(ls));
 let token = (ls && store.get(ls)) || (ss && store.get(ss)) || "";
 let onLogout = () => {};
 
-// Cache em memória das leituras (GET). Qualquer alteração limpa o cache.
 const cache = new Map();
 const inflight = new Map();
 export const clearCache = () => cache.clear();
@@ -33,15 +33,20 @@ function msg(detail) {
   return detail || "Erro inesperado";
 }
 
-async function request(path, { method = "GET", body, form, raw } = {}) {
+async function request(path, { method = "GET", body, form, raw, quiet } = {}) {
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body) headers["Content-Type"] = "application/json";
+  const release = method !== "GET" || raw ? buttonBusy() : () => {};
+  if (!quiet) startLoading();
   let res;
   try {
     res = await fetch(BASE + path, { method, headers, body: form || (body ? JSON.stringify(body) : undefined) });
   } catch {
     throw new Error("Sem conexão com o servidor. Verifique a internet ou tente de novo em alguns segundos.");
+  } finally {
+    if (!quiet) stopLoading();
+    release();
   }
   if (res.status === 401 && path !== "/api/auth/login") { setToken(""); onLogout(); throw new Error("Sessão expirada. Entre novamente."); }
   if (!res.ok) {

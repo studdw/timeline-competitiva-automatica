@@ -379,45 +379,72 @@ def base_from_timeline(body: RowToBaseIn, user=Depends(require("admin", "editor"
 CSV_DATES = {"import_date": "importacao", "bqv_date": "bqv", "submission_date": "submissao",
              "registration_date": "deferimento", "launch_date": "lancamento"}
 
+from fastapi import Form
+from fastapi.responses import Response
+from .csv_import import read_rows, TEMPLATE_HEADER
+
+@app.get("/api/base/import/template")
+def import_template(user=Depends(current_user)):
+    """Modelo de CSV para baixar na tela de importação (abre direto no Excel)."""
+    ex = ["SNC", "Aché", "OSAMY", "Lacosamida", "Similar", "Comprimido revestido", "03/2024", "~10/2024", "",
+          "11/08/2025", "ago/26", "sim", "PMB"]
+    body = "\ufeff" + ";".join(TEMPLATE_HEADER) + "\r\n" + ";".join(ex) + "\r\n"
+    return Response(body.encode("utf-8"), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="modelo_base_de_dados.csv"'})
+
 @app.post("/api/base/import")
-async def import_base(file: UploadFile = File(...), user=Depends(require("admin", "editor"))):
-    """CSV (; ou ,). Produto que já existe é ATUALIZADO (datas mescladas), não duplicado."""
+async def import_base(file: UploadFile = File(...), area: str = Form(""), product_type: str = Form(""),
+                      form: str = Form(""), confirmed: bool = Form(False), source: str = Form(""),
+                      dry_run: bool = Form(False), user=Depends(require("admin", "editor"))):
+    """CSV flexível (modelo do sistema ou planilha da equipe em português).
+    Produto que já existe (área + empresa + molécula + produto) é ATUALIZADO, não duplicado.
+    dry_run=true só confere o arquivo, sem gravar nada."""
     raw = (await file.read())[:2_000_000]
-    text = raw.decode("utf-8-sig", errors="replace")
-    sep = ";" if text.count(";") > text.count(",") else ","
+    defaults = {"area": area if area in config.AREAS else "", "product_type": product_type if product_type in config.TIPOS_PRODUTO else "",
+                "form": form if form in config.FORMAS else "", "confirmed": confirmed, "source": source[:200]}
+    try:
+        rows, errors, skipped, known, ignored = read_rows(raw, defaults, config.AREAS, config.TIPOS_PRODUTO, config.FORMAS)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     idx = {base_key(x["area"], x["company"], x["molecule"], x["product_name"]): x for x in engine.base_rows()}
-    new, upd, errors = 0, 0, []
-    for i, row in enumerate(csv.DictReader(io.StringIO(text), delimiter=sep), start=2):
+    new, upd, preview = 0, 0, []
+    for line, p in rows:
         try:
-            data = {k.strip(): (v or "").strip() for k, v in row.items() if k}
-            dates = {}
-            for col, ev in CSV_DATES.items():
-                val = data.pop(col, "")
-                if val:
-                    dates[ev] = {"date": val.lstrip("~").strip(), "estimated": val.startswith("~")}
-            payload = {k: v for k, v in data.items() if k in BaseIn.model_fields and v != "" and k not in ("confirmed", "include")}
-            key = base_key(payload.get("area", ""), payload.get("company", ""), payload.get("molecule", ""), payload.get("product_name", ""))
+            key = base_key(p["area"], p["company"], p["molecule"], p["product_name"])
             ex = idx.get(key)
-            if ex:
-                base = {k: ex[k] for k in ("product_type", "form", "priority", "source", "notes")}
-                payload = {**base, **payload, "dates": {**ex["dates"], **dates},
-                           "confirmed": bool(ex["confirmed"]) or data.get("confirmed", "").lower() in ("1", "sim", "true", "s"),
-                           "include": (data["include"].lower() not in ("0", "nao", "não", "false", "n")) if data.get("include") else bool(ex["include"])}
-                body = BaseIn(**payload)
-                _write_base(body, user, ex["id"]); upd += 1
-                idx[key] = {**ex, **body.model_dump(exclude={"dates"}), "dates": {k: v.model_dump() for k, v in body.dates.items()}}
+            if ex:  # mescla: datas novas por cima das antigas; mantém o que o arquivo não trouxe
+                merged = {**p, "dates": {**ex["dates"], **p["dates"]}, "confirmed": bool(ex["confirmed"]) or p["confirmed"],
+                          "include": bool(ex["include"]), "source": p["source"] or ex.get("source") or "",
+                          "notes": p["notes"] or ex.get("notes") or ""}
+                for k in ("form", "product_type"):
+                    if not defaults.get(k) and p[k] in ("Não informada", "Genérico") and ex.get(k):
+                        merged[k] = ex[k]  # não sobrescreve com valor padrão
+                body = BaseIn(**merged)
+                if not dry_run:
+                    _write_base(body, user, ex["id"])
+                upd += 1
             else:
-                payload["dates"] = dates
-                payload["confirmed"] = data.get("confirmed", "").lower() in ("1", "sim", "true", "s")
-                payload["include"] = data.get("include", "1").lower() not in ("0", "nao", "não", "false", "n")
-                body = BaseIn(**payload)
-                bid = _write_base(body, user); new += 1
-                idx[key] = {"id": bid, **body.model_dump(exclude={"dates"}), "dates": {k: v.model_dump() for k, v in body.dates.items()}}
-        except Exception as e:
-            errors.append(f"linha {i}: {getattr(e, 'detail', None) or str(e)[:200]}")
-    engine.invalidate()
-    audit(user, "import", "base", None, f"{new} novos, {upd} atualizados")
-    return {"importadas": new, "atualizadas": upd, "erros": errors[:50]}
+                body = BaseIn(**p)
+                if not dry_run:
+                    _write_base(body, user)
+                new += 1
+            idx[key] = {"id": ex["id"] if ex else -line, **body.model_dump(exclude={"dates"}),
+                        "dates": {k: v.model_dump() for k, v in body.dates.items()}}
+            if len(preview) < 8:
+                preview.append({"linha": line, "acao": "atualizar" if ex else "novo", "empresa": body.company,
+                                "produto": body.product_name, "molecula": body.molecule, "area": body.area,
+                                "datas": {k: v.date for k, v in body.dates.items()}})
+        except HTTPException as e:
+            errors.append(f"linha {line}: {e.detail}")
+        except Exception as e:  # validação do pydantic: mensagem curta e em português
+            msg = str(e).split("\n")
+            errors.append(f"linha {line}: {msg[1].strip() if len(msg) > 1 else msg[0]} → {msg[2].strip()[:120] if len(msg) > 2 else ''}")
+    errors.sort(key=lambda e: int(re.search(r"\d+", e).group()))
+    if not dry_run:
+        engine.invalidate()
+        audit(user, "import", "base", None, f"{new} novos, {upd} atualizados, {len(errors)} erros")
+    return {"importadas": new, "atualizadas": upd, "ignoradas": skipped, "erros": errors[:50],
+            "colunas_reconhecidas": known, "colunas_ignoradas": ignored, "previa": preview, "simulacao": dry_run}
 
 # ---------------- Montagem da timeline a partir das linhas ----------------
 def _row_problems(rows):
