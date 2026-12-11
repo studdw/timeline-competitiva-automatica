@@ -1,19 +1,20 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, download } from "./api.js";
-import { toast } from "./ux.js";
 
 const ETAPA = { importacao: "Importação", bqv: "BQV", submissao: "Submissão", deferimento: "Registro", lancamento: "Lançamento" };
 const COL = { area: "Área", company: "Empresa", product_name: "Produto", molecule: "Molécula", product_type: "Tipo",
   form: "Forma farmacêutica", priority: "Prioridade", import_date: "1ª importação", bqv_date: "BQV", submission_date: "Submissão",
   registration_date: "Registro", launch_date: "Lançamento", confirmed: "Confirmado", include: "Incluir", source: "Fonte", notes: "Observação" };
-const fmt = (iso) => (iso ? iso.split("-").reverse().join("/") : "-");
+export const fmtD = (v) => { const d = typeof v === "string" ? v : v?.date; return d ? `${v?.estimated ? "~" : ""}${d.split("-").reverse().join("/")}` : "-"; };
+export const datesText = (datas) => Object.entries(datas || {}).map(([k, v]) => `${ETAPA[k] || k} ${fmtD(v)}`).join(" · ") || "-";
 
-/* Janela de importação: tutorial + padrões + conferência antes de gravar. */
+/* Janela de importação: tutorial + padrões + conferência. Ao importar, fecha e chama onDone(resultado),
+   que abre a tela de Concluído (ImportDone.jsx). */
 export default function ImportCsv({ meta, onClose, onDone }) {
   const ref = useRef(null); const fileRef = useRef(null);
   const [file, setFile] = useState(null); const [drag, setDrag] = useState(false);
   const [opt, setOpt] = useState({ area: "", product_type: "", form: "", confirmed: false, source: "" });
-  const [check, setCheck] = useState(null); const [result, setResult] = useState(null);
+  const [check, setCheck] = useState(null);
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   useEffect(() => { const d = ref.current; if (d && !d.open && d.showModal) d.showModal(); }, []);
 
@@ -27,23 +28,19 @@ export default function ImportCsv({ meta, onClose, onDone }) {
       fd.append("dry_run", String(dryRun));
       const r = await api("/api/base/import", { method: "POST", form: fd });
       if (dryRun) setCheck(r);
-      else {
-        setResult(r);
-        toast(`Importação concluída: ${r.importadas} novos e ${r.atualizadas} atualizados.`, r.erros.length ? "warn" : "ok");
-        onDone && onDone();
-      }
+      else { ref.current?.close?.(); onDone(r); }  // fecha a importação e abre o Concluído
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
-  const pick = (f) => { if (!f) return; setFile(f); setCheck(null); setResult(null); setErr(""); };
+  const pick = (f) => { if (!f) return; setFile(f); setCheck(null); setErr(""); };
   const set = (k) => (e) => { const v = e.target.type === "checkbox" ? e.target.checked : e.target.value; setOpt((o) => ({ ...o, [k]: v })); setCheck(null); };
-  const r = result || check;
+  const total = check ? check.importadas + check.atualizadas : 0;
 
   return (
     <dialog ref={ref} className="modal modal-wide" aria-labelledby="imp-title"
-      onCancel={(e) => { e.preventDefault(); onClose(); }} onClick={(e) => { if (e.target === ref.current) onClose(); }}>
+      onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }} onClick={(e) => { if (e.target === ref.current && !busy) onClose(); }}>
       <div className="modal-body">
         <div className="modal-head"><h3 id="imp-title">Importar produtos (CSV)</h3>
-          <button type="button" className="ghost icon" onClick={onClose} aria-label="Fechar">✕</button></div>
+          <button type="button" className="ghost icon" onClick={onClose} disabled={busy} aria-label="Fechar">✕</button></div>
 
         <ol className="imp-steps">
           <li><b>Prepare a planilha no Excel.</b> Pode usar a sua planilha de sempre (ex.: Laboratório, Produto, Molécula, Registro na Anvisa,
@@ -52,7 +49,7 @@ export default function ImportCsv({ meta, onClose, onDone }) {
           <li><b>Salve como CSV.</b> No Excel: <i>Arquivo → Salvar como → "CSV UTF-8 (separado por vírgulas)"</i>. O sistema também aceita
             ponto e vírgula e o CSV comum do Excel.</li>
           <li><b>Escolha os padrões</b> para o que não estiver no arquivo (ex.: a sua planilha não tem a coluna Área).</li>
-          <li><b>Selecione o arquivo e clique em Conferir.</b> Nada é gravado até você confirmar.</li>
+          <li><b>Selecione o arquivo e clique em Conferir.</b> Nada é gravado até você clicar em Importar.</li>
         </ol>
 
         <details className="legend imp-help"><summary>Como escrever datas, colunas aceitas e regras</summary>
@@ -89,30 +86,30 @@ export default function ImportCsv({ meta, onClose, onDone }) {
 
         {err && <div className="msg err" role="alert">{err}</div>}
 
-        {r && (
-          <div className={`imp-result ${result ? "done" : ""}`} aria-live="polite">
+        {check && (
+          <div className="imp-result" aria-live="polite">
             <div className="imp-kpis">
-              <span><b>{r.importadas}</b>{result ? "novos" : "serão criados"}</span>
-              <span><b>{r.atualizadas}</b>{result ? "atualizados" : "serão atualizados"}</span>
-              <span><b>{r.ignoradas}</b>linhas puladas</span>
-              <span className={r.erros.length ? "bad" : ""}><b>{r.erros.length}</b>com erro</span>
+              <span><b>{check.importadas}</b>serão criados</span>
+              <span><b>{check.atualizadas}</b>serão atualizados</span>
+              <span><b>{check.ignoradas}</b>linhas puladas</span>
+              <span className={check.erros.length ? "bad" : ""}><b>{check.erros.length}</b>com erro</span>
             </div>
-            <p className="small muted">Colunas reconhecidas: {r.colunas_reconhecidas.map((c) => COL[c] || c).join(", ")}
-              {r.colunas_ignoradas.length > 0 && <> · ignoradas: {r.colunas_ignoradas.join(", ")}</>}</p>
-            {!result && r.previa.length > 0 && (
+            <p className="small muted">Colunas reconhecidas: {check.colunas_reconhecidas.map((c) => COL[c] || c).join(", ")}
+              {check.colunas_ignoradas.length > 0 && <> · ignoradas: {check.colunas_ignoradas.join(", ")}</>}</p>
+            {check.previa.length > 0 && (
               <table className="imp-prev"><thead><tr><th>Linha</th><th>Ação</th><th>Empresa</th><th>Produto</th><th>Molécula</th><th>Área</th><th>Datas</th></tr></thead>
-                <tbody>{r.previa.map((p) => <tr key={p.linha}><td>{p.linha}</td><td><span className={`pill ${p.acao === "novo" ? "green" : ""}`}>{p.acao}</span></td>
-                  <td>{p.empresa}</td><td>{p.produto || "-"}</td><td>{p.molecula}</td><td>{p.area}</td>
-                  <td className="small">{Object.entries(p.datas).map(([k, v]) => `${ETAPA[k]} ${fmt(v)}`).join(" · ") || "-"}</td></tr>)}</tbody></table>)}
-            {r.erros.length > 0 && <div className="msg warn"><b>Linhas com erro (ficam de fora; corrija no arquivo e importe de novo):</b>
-              <ul className="warn-list">{r.erros.map((e, i) => <li key={i}>{e}</li>)}</ul></div>}
+                <tbody>{check.previa.map((p) => <tr key={p.linha}><td>{p.linha}</td><td><span className={`pill ${p.acao === "novo" ? "green" : ""}`}>{p.acao === "novo" ? "novo" : "atualizar"}</span></td>
+                  <td>{p.empresa}</td><td>{p.produto || "-"}</td><td>{p.molecula}</td><td>{p.area}</td><td className="small">{datesText(p.datas)}</td></tr>)}</tbody></table>)}
+            {total > check.previa.length && <p className="small muted">Mostrando as primeiras {check.previa.length} de {total} linhas.</p>}
+            {check.erros.length > 0 && <div className="msg warn"><b>Linhas com erro (ficam de fora; corrija no arquivo e importe de novo):</b>
+              <ul className="warn-list">{check.erros.map((e, i) => <li key={i}>{e}</li>)}</ul></div>}
           </div>)}
 
         <div className="actions end imp-actions">
-          <button type="button" className="ghost" onClick={onClose}>{result ? "Fechar" : "Cancelar"}</button>
-          {!result && <button type="button" className="ghost" disabled={!file || busy} onClick={() => send(true)}>{busy && !check ? "Conferindo..." : "Conferir arquivo"}</button>}
-          {!result && <button type="button" disabled={!check || busy || check.importadas + check.atualizadas === 0} onClick={() => send(false)}
-            title={!check ? "Confira o arquivo primeiro" : ""}>{busy && check ? "Importando..." : `Importar ${check ? check.importadas + check.atualizadas : ""} produtos`}</button>}
+          <button type="button" className="ghost" onClick={onClose} disabled={busy}>Cancelar</button>
+          <button type="button" className="ghost" disabled={!file || busy} onClick={() => send(true)}>{busy && !check ? "Conferindo..." : "Conferir arquivo"}</button>
+          <button type="button" disabled={!check || busy || total === 0} onClick={() => send(false)}
+            title={!check ? "Confira o arquivo primeiro" : ""}>{busy && check ? "Importando..." : `Importar ${total || ""} produtos`}</button>
         </div>
       </div>
     </dialog>);

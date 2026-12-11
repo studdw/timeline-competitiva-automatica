@@ -1,0 +1,23 @@
+/* Tela de "Importação concluída" */
+.done-hero{display:flex;align-items:center;gap:14px;margin-bottom:16px}
+.done-hero h3{margin:0;font-size:19px}
+.done-hero p{margin:4px 0 0}
+.done-x{margin-left:auto;align-self:flex-start}
+.done-check{flex:0 0 52px;height:52px;border-radius:50%;display:grid;place-items:center;font-size:26px;font-weight:800;color:#fff;
+  background:var(--hub-green,#23C12E);box-shadow:0 0 0 8px color-mix(in srgb,var(--hub-green,#23C12E) 16%,transparent);
+  animation:done-pop .45s cubic-bezier(.2,1.4,.4,1) both}
+.done-check.warn{background:#E0A100;box-shadow:0 0 0 8px rgba(224,161,0,.16)}
+@keyframes done-pop{from{transform:scale(.4);opacity:0}to{transform:none;opacity:1}}
+.done-kpis .k-new b{color:var(--brand)}
+.done-kpis .k-upd b{color:#0070C0}
+.done-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:16px 0 8px}
+.done-table{max-height:min(46vh,420px);overflow:auto;border-radius:var(--radius-sm)}
+.done-table table{display:table}
+.done-table th{position:sticky;top:0;z-index:1}
+.pill.upd{background:#E6F0FA;color:#0B5CA8;margin:0}
+:root[data-theme="dark"] .pill.upd{background:#14283D;color:#8CC0F2}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .pill.upd{background:#14283D;color:#8CC0F2}}
+/* Linhas recém-importadas destacadas na Base de dados por alguns segundos */
+tr.row-imported td{animation:row-imp 6s ease-out both}
+@keyframes row-imp{0%,60%{background:color-mix(in srgb,var(--hub-green,#23C12E) 16%,transparent)}100%{background:transparent}}
+@media (prefers-reduced-motion:reduce){.done-check{animation:none} tr.row-imported td{animation:none;background:color-mix(in srgb,var(--hub-green,#23C12E) 12%,transparent)}}
